@@ -1,0 +1,8 @@
+$ jai-rename.py --table rows.tsv --module Kit/draw --build app/*.jai -import_dir mod --root . --skip mod/Kit/draw
+jai-rename: 2 builds compiled in Ns (Ns in all). Refused: nothing changes.
+verify: not done: the run is refused
+
+== REFUSED: the run can't do this, and writes nothing: 1
+  module draw: proto/modules/mod/Kit/draw and proto/modules/mod/Kit/module.jai, which loads it today, must both be the run's to edit, or neither: look at --root and --skip
+
+-- exit 4

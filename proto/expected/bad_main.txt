@@ -1,0 +1,4 @@
+$ jai-rename.py --table t.tsv --build sub/nosuch.jai
+-- stderr
+jai-rename: build 'sub/nosuch.jai': no file sub/nosuch.jai
+-- exit 64

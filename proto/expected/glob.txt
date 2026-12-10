@@ -1,24 +1,24 @@
 $ jai-rename.py --table t.tsv --build *.jai -import_dir mod
-jai-rename: 5 builds compiled in Ns (total Ns); 11 rows, 11 declarations, 40 spans in 2 files (0 of them in literals nested in literals, resolved by the collector)
-verify: FAILED: with the rename 1 builds don't compile and 0 bindings change
+jai-rename: 5 builds compiled in Ns (Ns in all). 11 rows for 11 declarations: 2 files would change (40 names).
+verify: FAILED: with the rename, 1 build did not compile and 0 names changed meaning
 
 == VERIFY FAILED (blocks --write): 1
   main.jai -import_dir mod: GENERATED/.added_strings_w3.jai:6,6: Error: Undeclared identifier 'text'.
 
-== rows no build saw a declaration for (check by hand: #if-ed out, misspelt, or not in --decls-in): 1
-  line 9: fancy -> fancier
+== rows that rename nothing: 1
+  line 9: fancy -> fancier: no build compiled a declaration of that name: misspelt, or in code no build compiles
 
 == rows naming several declarations (overloads, or one per #if branch), all renamed: 1
   text -> label_text: module.jai:3, module.jai:4
 
 == warnings: 1
-  add_point -> helper: helper is also a global of another module or the program at proto/main.jai:4 (proc)
+  add_point -> helper: helper would be an overload beside 1 other procedure of that name, first the proc at proto/main.jai:4: fine, unless both take the same arguments
 
 == uses inside #insert-generated code (fix the generator by hand): 2
   proto/main.jai:24: #insert-generated code uses text
   proto/main.jai:25: #insert-generated code uses text
 
-== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 2
+== old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 2
   proto/mod/Lib/module.jai:10:13: fancy: #if FANCY { fancy :: () -> int { return text("fancy"); } }
   proto/mod/Lib/module.jai:10:41: text: #if FANCY { fancy :: () -> int { return text("fancy"); } }
 

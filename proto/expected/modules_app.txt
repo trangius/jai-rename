@@ -1,0 +1,76 @@
+$ jai-rename.py --table rows.tsv --module Kit/draw --build app/*.jai -import_dir mod --decls-in mod --write
+jai-rename: 2 builds compiled in Ns (Ns in all). 9 rows for 12 declarations, 1 new module: 2 files would change (26 names).
+verify: 2 builds compiled with the changes (made outside --root too, for this check); every name still means what it meant (734 uses checked)
+
+== new modules: 1
+  draw = "Kit/draw" (proto/modules/mod/Kit/draw): 3 files, 14 globals; `draw.` goes before 18 uses outside it; imported from 3 programs and modules
+
+== rows that rename nothing: 1
+  line 9: label_of -> label_for: declared outside --decls-in, at proto/modules/app/plain.jai:5
+
+== old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 1
+  u: 1 place in 1 file
+
+== names of a new module in code no build compiled (left as they are: check by hand): 1
+  proto/modules/app/app.jai:15:44: draw_area: #if OS == .WINDOWS  print("% %\n", kit.draw_area(r), u.label);      // no build compiles this
+
+== uses outside --root, left alone: 3
+  proto/modules/mod/Kit/draw/frame.jai: 3
+  proto/modules/mod/Kit/draw/shapes.jai: 8
+  proto/modules/mod/Kit/kit.jai: 24
+
+
+wrote 2 files
+-- exit 0
+-- written
+--- app/app.jai
++++ app/app.jai
+@@ -1,16 +1,17 @@
+ // Reaches Kit by a name.
+ #import "Basic";
+ kit :: #import "Kit";
++draw :: #import "Kit/draw";
+ 
+ main :: () {
+-    u: kit.ui_t;
+-    kit.kit_begin(*u, "app");
+-    r := kit.kit_box(*u, 3, 4);
+-    line := kit.rect_t.{2, 2, kit.draw_kind_t.LINE};
+-    kit.draw_rect(*u.frame, line);
+-    boxes := kit.rect_t.[.{1, 1, .FILL}, line];
+-    half := 0.5 * kit.DRAW_LIMIT;       // the compiler puts 8 here: no identifier tells of the use
+-    print("% % % % %\n", kit.kit_total(*u), kit.draw_area(r), kit.DRAW_LIMIT, boxes.count, half);
+-    print("% % %\n", kit.kit_corner(), kit.kit_twice(2), kit.draw_area_twice(r));
++    ui: kit.ui_t;
++    kit.kit_begin(*ui, "app");
++    r := kit.kit_box(*ui, 3, 4);
++    line := draw.rect_t.{2, 2, draw.kind_t.LINE};
++    draw.rect(*ui.frame, line);
++    boxes := draw.rect_t.[.{1, 1, .FILL}, line];
++    half := 0.5 * draw.LIMIT;       // the compiler puts 8 here: no identifier tells of the use
++    print("% % % % %\n", kit.kit_total(*ui), draw.draw_area(r), draw.LIMIT, boxes.count, half);
++    print("% % %\n", kit.kit_corner(), kit.kit_twice(2), draw.draw_area_twice(r));
+     #if OS == .WINDOWS  print("% %\n", kit.draw_area(r), u.label);      // no build compiles this
+ }
+-- written
+--- app/plain.jai
++++ app/plain.jai
+@@ -1,12 +1,13 @@
+ // Reaches Kit without a name.
+ #import "Basic";
+ #import "Kit";
++#import "Kit/draw";
+ 
+-label_of :: (u: *ui_t) -> string { return u.label; }      // the app's own parameter of a type of Kit's
++label_of :: (ui: *ui_t) -> string { return ui.label; }      // the app's own parameter of a type of Kit's
+ 
+ main :: () {
+-    u: ui_t;
+-    kit_begin(*u, "plain");
+-    draw_rect(*u.frame, rect_t.{1, 2, .FILL} + rect_t.{1, 1, .FILL});
+-    print("% % %\n", kit_total(*u), draw_sorted(*u.frame).count, label_of(*u));
++    ui: ui_t;
++    kit_begin(*ui, "plain");
++    rect(*ui.frame, rect_t.{1, 2, .FILL} + rect_t.{1, 1, .FILL});
++    print("% % %\n", kit_total(*ui), draw_sorted(*ui.frame).count, label_of(*ui));
+ }

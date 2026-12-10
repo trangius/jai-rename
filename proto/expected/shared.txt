@@ -1,0 +1,65 @@
+$ jai-rename.py --table rows.tsv --module gfx=Lib/gfx --module geo=Lib/geo --build main.jai -import_dir mod --root . --no-verify
+jai-rename: 1 build compiled in Ns (Ns in all). 4 rows for 4 declarations, 2 new modules: 6 files would change (8 names).
+verify: not done (--no-verify)
+
+== CLASHES (block --write): 2
+  geo_size_t -> size_t: size_t would be declared twice in proto/shared/main.jai: the struct at proto/shared/mod/Lib/geo/vec.jai:1 and the struct at proto/shared/mod/Lib/gfx/draw.jai:1 are both in scope there without a module's name
+  gfx_font_t -> font_t: font_t would be declared twice in proto/shared/main.jai: the struct at proto/shared/mod/Lib/core.jai:1 and the struct at proto/shared/mod/Lib/gfx/draw.jai:2 are both in scope there without a module's name
+
+== new modules: 2
+  gfx = "Lib/gfx" (proto/shared/mod/Lib/gfx): 1 file, 3 globals; `gfx.` goes before 0 uses outside it; imported from 1 program or module
+  geo = "Lib/geo" (proto/shared/mod/Lib/geo): 1 file, 1 global; `geo.` goes before 0 uses outside it; imported from 1 program or module
+
+== warnings: 1
+  gfx_make -> make: make would be an overload beside 1 other procedure of that name, first the proc at proto/shared/mod/Lib/core.jai:2: fine, unless both take the same arguments
+
+--- proto/shared/main.jai
++++ proto/shared/main.jai
+@@ -1,11 +1,13 @@
+ // Has Lib without a name, so the new modules come in that way too (test.py, the shared case).
+ #import "Basic";
+ #import "Lib";
++#import "Lib/gfx";
++#import "Lib/geo";
+ 
+ main :: () {
+-    a: gfx_size_t;
+-    b: geo_size_t;
+-    f: gfx_font_t;
++    a: size_t;
++    b: size_t;
++    f: font_t;
+     g: font_t;
+-    print("% % % % % %\n", a.w, b.x, f.px, g.name, gfx_make(), make());
++    print("% % % % % %\n", a.w, b.x, f.px, g.name, make(), make());
+ }
+--- /dev/null
++++ proto/shared/mod/Lib/geo/module.jai
+@@ -0,0 +1 @@
++#load "vec.jai";
+--- proto/shared/mod/Lib/geo/vec.jai
++++ proto/shared/mod/Lib/geo/vec.jai
+@@ -1 +1 @@
+-geo_size_t :: struct { x := 3; }
++size_t :: struct { x := 3; }
+--- proto/shared/mod/Lib/gfx/draw.jai
++++ proto/shared/mod/Lib/gfx/draw.jai
+@@ -1,3 +1,3 @@
+-gfx_size_t :: struct { w := 2; }
+-gfx_font_t :: struct { px := 12; }
+-gfx_make :: (scale := 1) -> int { return 10 * scale; }
++size_t :: struct { w := 2; }
++font_t :: struct { px := 12; }
++make :: (scale := 1) -> int { return 10 * scale; }
+--- /dev/null
++++ proto/shared/mod/Lib/gfx/module.jai
+@@ -0,0 +1 @@
++#load "draw.jai";
+--- proto/shared/mod/Lib/module.jai
++++ proto/shared/mod/Lib/module.jai
+@@ -1,4 +1,2 @@
+ #import "Basic";
+ #load "core.jai";
+-#load "gfx/draw.jai";
+-#load "geo/vec.jai";
+-- exit 0

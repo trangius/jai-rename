@@ -1,6 +1,6 @@
 $ jai-rename.py --table t5.tsv --build later.jai --write --force
-jai-rename: 1 builds compiled in Ns (total Ns); 1 rows, 1 declarations, 2 spans in 1 files (0 of them in literals nested in literals, resolved by the collector)
-verify: FAILED: with the rename 1 builds don't compile and 0 bindings change
+jai-rename: 1 build compiled in Ns (Ns in all). 1 row for 1 declaration: 1 file would change (2 names).
+verify: FAILED: with the rename, 1 build did not compile and 0 names changed meaning
 
 == VERIFY FAILED (blocks --write): 1
   later.jai: proto/later.jai:5,10: Error: Identifier 'second' is used here but shadowed later in the same block, so it is being used before declared.
@@ -10,7 +10,7 @@ verify: FAILED: with the rename 1 builds don't compile and 0 bindings change
   proto/scope.jai:1: first in a comment: // Jai 0.3: first-class Scope, #scope_bind, new-style for_expansion, `using Macro()`, defer,scope, dot-less literals.
 
 
-wrote 1 files, though verify failed (--force)
+wrote 1 file, though verify failed (--force)
 -- exit 0
 -- written
 --- later.jai

@@ -5,6 +5,7 @@
     test.py --update      rewrite proto/expected/ from this run; read `git diff` before keeping it
 
 Each case runs in a fresh copy of proto/, so --write cases change nothing here. Needs `jai` on the PATH.
+A case named after a folder of proto/ (locals, modules, ...) runs in a copy of that folder alone.
 """
 import difflib
 import importlib.util
@@ -21,6 +22,11 @@ PROTO = os.path.join(HERE, "proto")
 EXPECTED = os.path.join(PROTO, "expected")
 
 MAIN = "main.jai -import_dir mod"
+LOCALS = ["--build", "locals.jai"]
+KIT_APP = ["--build", "app/app.jai -import_dir mod", "--root", "."]
+KIT = ["--table", "rows.tsv", "--module", "Kit/draw", "--build", "app/*.jai -import_dir mod"]
+LIB = ["--build", MAIN, "--root", "."]
+OWN_FOLDERS = ("locals", "modules", "params", "loads", "shared", "taken")
 CASES = {   # name -> the arguments, run inside the copy of proto/
     "main":            ["--table", "t.tsv", "--build", MAIN],
     "clashes":         ["--table", "t2.tsv", "--build", MAIN, "--build", MAIN + " -param Lib.FANCY=true"],
@@ -33,6 +39,7 @@ CASES = {   # name -> the arguments, run inside the copy of proto/
     "bad_rows":        ["--table", "bad.tsv", "--build", MAIN],
     "bad_os":          ["--table", "t.tsv", "--build", MAIN + " -os linux"],
     "bad_build":       ["--table", "t.tsv", "--build", MAIN + " -import"],
+    "bad_main":        ["--table", "t.tsv", "--build", "sub/nosuch.jai"],
     "write":           ["--table", "t3.tsv", "--build", "nest.jai", "--build", "scope.jai", "--write"],
     "write_clashes":   ["--table", "t2.tsv", "--build", MAIN, "--write"],
     "write_generated": ["--table", "t.tsv", "--build", MAIN, "--write"],   # verify fails: #insert text isn't renamed
@@ -40,6 +47,26 @@ CASES = {   # name -> the arguments, run inside the copy of proto/
     "write_forced":    ["--table", "t5.tsv", "--build", "later.jai", "--write", "--force"],
     "write_unchecked": ["--table", "t2.tsv", "--build", MAIN, "--write", "--no-verify"],    # the clashes block it
     "write_root":      ["--table", "t6.tsv", "--build", MAIN, "--root", "mod", "--write"],  # main.jai is left alone
+    "locals":          ["--table", "rows.tsv"] + LOCALS,
+    "locals_clashes":  ["--table", "clashes.tsv"] + LOCALS,
+    "locals_write":    ["--table", "rows.tsv"] + LOCALS + ["--write"],
+    "locals_shared":   ["--table", "shared.tsv", "--build", "shared.jai"],  # a macro's `u is two callers' locals
+    "modules":           KIT + ["--root", "."],
+    "modules_write":     KIT + ["--root", ".", "--write"],
+    "modules_app":       KIT + ["--decls-in", "mod", "--write"],      # the module is left alone; the app's own u is renamed
+    "modules_skipped":   KIT + ["--root", ".", "--skip", "mod/Kit/draw"],       # refused: Kit would lose a folder nobody makes a module
+    "modules_slash":     ["--module", "Kit/draw/"] + KIT_APP,           # as modules_alone
+    "modules_elsewhere": ["--module", "draw=Other/draw:mod/Kit/draw"] + KIT_APP,    # refused: no such import
+    "modules_alone":     ["--module", "Kit/draw:mod/Kit/draw"] + KIT_APP,       # no table
+    "modules_hidden":    ["--module", "u=Kit/draw"] + KIT_APP,          # app.jai has a local u
+    "modules_declared":  ["--module", "kit=Kit/draw"] + KIT_APP,        # app.jai imports Kit as kit
+    "modules_twice":     ["--module", "u=Kit/draw", "--module", "kit=Kit/draw"] + KIT_APP,
+    "modules_taken":     ["--module", "kit=Kit"] + KIT_APP,             # the folder is a module already
+    "params":            ["--module", "gfx=Lib/gfx"] + LIB,             # refused: gfx would import Lib, which main.jai gives a parameter
+    "params_unused":     ["--module", "pen=Lib/pen"] + LIB + ["--write"],   # uses nothing of Lib: goes through
+    "loads":             ["--module", "gfx=Lib/gfx"] + LIB,             # refused: #load lines the tool can't move
+    "shared":            ["--table", "rows.tsv", "--module", "gfx=Lib/gfx", "--module", "geo=Lib/geo"] + LIB + ["--no-verify"],
+    "taken":             ["--module", "gfx=Lib/gfx"] + LIB + ["--no-verify"],   # the name gfx means something else already
 }
 
 
@@ -57,9 +84,12 @@ def jai_files(root):
 def run(name):
     """What the case prints, its exit status and the files it changed, with paths and times made the same
     on every run."""
+    folder = name.split("_")[0]
+    proto = os.path.join("proto", folder) if folder in OWN_FOLDERS else "proto"
     with tempfile.TemporaryDirectory(prefix="jai-rename-test-") as tmp:
-        work = os.path.join(os.path.realpath(tmp), "proto")
-        shutil.copytree(PROTO, work, ignore=shutil.ignore_patterns("expected", ".build", "*.dSYM"))
+        work = os.path.join(os.path.realpath(tmp), proto)
+        shutil.copytree(os.path.join(HERE, proto), work,
+                        ignore=shutil.ignore_patterns("expected", ".build", "*.dSYM", *OWN_FOLDERS))
         before = jai_files(work)
         done = subprocess.run([sys.executable, TOOL] + CASES[name], cwd=work, capture_output=True, text=True)
         text = f"$ jai-rename.py {' '.join(CASES[name])}\n{done.stdout}"
@@ -67,11 +97,11 @@ def run(name):
             text += f"-- stderr\n{done.stderr}"
         text += f"-- exit {done.returncode}\n"
         after = jai_files(work)
-        for file in sorted(before):
-            if before[file] != after[file]:
-                text += "-- written\n" + "".join(difflib.unified_diff(before[file], after[file], file, file))
-    text = text.replace(work, "proto").replace(HERE, ".")
-    text = re.sub(r"compiled in [0-9.]+s \(total [0-9.]+s\)", "compiled in Ns (total Ns)", text)
+        for file in sorted(after):
+            if before.get(file) != after[file]:
+                text += "-- written\n" + "".join(difflib.unified_diff(before.get(file, []), after[file], file, file))
+    text = text.replace(work, proto).replace(HERE, ".")
+    text = re.sub(r"compiled in [0-9.]+s \([0-9.]+s in all\)", "compiled in Ns (Ns in all)", text)
     text = re.sub(r"\S*/jai-rename-\w+/build\w+/gen/", "GENERATED/", text)
     text = re.sub(r"(collect\.jai):\d+,\d+", r"\1:LINE", text)
     return text

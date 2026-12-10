@@ -1,21 +1,21 @@
 $ jai-rename.py --table t.tsv --build main.jai -import_dir mod --root . --skip mod
-jai-rename: 1 builds compiled in Ns (total Ns); 11 rows, 0 declarations, 0 spans in 0 files (0 of them in literals nested in literals, resolved by the collector)
+jai-rename: 1 build compiled in Ns (Ns in all). 11 rows for 0 declarations: 0 files would change (0 names).
 verify: not done: nothing to rename
 
-== rows no build saw a declaration for (check by hand: #if-ed out, misspelt, or not in --decls-in): 11
-  line 1: text -> label_text
-  line 2: point_t.x -> point_t.px
-  line 3: point_t -> pt_t
-  line 4: kind_t.RED -> kind_t.CRIMSON
-  line 5: twice -> double_it
-  line 6: with_twice -> repeat2
-  line 7: text(size) -> text(pt) (param)
-  line 8: plain -> plainly
-  line 9: fancy -> fancier
-  line 10: add_point -> helper
-  line 11: kind_t -> color_t (enum)
+== rows that rename nothing: 11
+  line 1: text -> label_text: declared under --skip, at proto/mod/Lib/module.jai:3 and in 1 more places
+  line 2: point_t.x -> point_t.px: declared under --skip, at proto/mod/Lib/module.jai:5
+  line 3: point_t -> pt_t: declared under --skip, at proto/mod/Lib/module.jai:5
+  line 4: kind_t.RED -> kind_t.CRIMSON: declared under --skip, at proto/mod/Lib/module.jai:6
+  line 5: twice -> double_it: declared under --skip, at proto/mod/Lib/module.jai:7
+  line 6: with_twice -> repeat2: declared under --skip, at proto/mod/Lib/module.jai:8
+  line 7: text(size) -> text(pt) (param): declared under --skip, at proto/mod/Lib/module.jai:3
+  line 8: plain -> plainly: declared under --skip, at proto/mod/Lib/module.jai:11
+  line 9: fancy -> fancier: no build compiled a declaration of that name: misspelt, or in code no build compiles
+  line 10: add_point -> helper: declared under --skip, at proto/mod/Lib/module.jai:9
+  line 11: kind_t -> color_t (enum): declared under --skip, at proto/mod/Lib/module.jai:6
 
-== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 9
+== old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 9
   proto/nest.jai:2:15: x: R :: struct { x, w: float; }
   proto/nest.jai:6:22: x: h := H.{box=.{lb.x+lb.w, 2}, n=1};
   proto/nest.jai:13:54: x: f2 :: (lb: R) -> S2 { return .{k=.NONE, r=.{lb.w, lb.x}}; }

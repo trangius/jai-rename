@@ -1,0 +1,147 @@
+$ jai-rename.py --module u=Kit/draw --build app/app.jai -import_dir mod --root .
+jai-rename: 1 build compiled in Ns (Ns in all). 1 new module: 6 files would change (21 names).
+verify: FAILED: with the changes, 1 build did not compile and 0 names changed meaning
+
+== VERIFY FAILED (blocks --write): 1
+  app/app.jai -import_dir mod: proto/modules/mod/Kit/kit.jai:9,49: Error: 'draw_kind_t' is not a member of ui_t.
+
+== clashes: the likely cause of the failed verify: 3
+  module u: the local u at proto/modules/app/app.jai:6 would hide the module name u in 8 places, first proto/modules/app/app.jai:9:17
+  module u: the param u at proto/modules/mod/Kit/kit.jai:3 would hide the module name u in 2 places, first proto/modules/mod/Kit/kit.jai:5:5
+  module u: the param u at proto/modules/mod/Kit/kit.jai:9 would hide the module name u in 6 places, first proto/modules/mod/Kit/kit.jai:9:47
+
+== new modules: 1
+  u = "Kit/draw" (proto/modules/mod/Kit/draw): 3 files, 14 globals; `u.` goes before 18 uses outside it; imported from 2 programs and modules
+
+== names a new module uses from the module it leaves (it must import that module: move the names, or the code that uses them, when you can): 3
+  u uses ui_t (struct, proto/modules/mod/Kit/kit.jai:1) in 1 place, first proto/modules/mod/Kit/draw/frame.jai:1
+  u uses kit_note (proc, proto/modules/mod/Kit/kit.jai:22) in 1 place, first proto/modules/mod/Kit/draw/frame.jai:5
+  u uses SCALE (module parameter, proto/modules/mod/Kit/module.jai:2) in 1 place, first proto/modules/mod/Kit/draw/shapes.jai:22
+
+== warnings: 3
+  proto/modules/mod/Kit/kit.jai:18:5: this `for` runs the for_expansion of module u, which must be in scope without a name: "Kit/draw" is imported that way too, where this file is compiled
+  module u: operator + at proto/modules/mod/Kit/draw/shapes.jai:16 is found only through an import without a name, and the tool can't see where it is used: whatever imports the module it leaves that way imports "Kit/draw" so too
+  module u imports Kit without parameters, and Kit has module parameters: a program that gives Kit parameters would get two Kits
+
+== names the compiler tells nothing of (in an #if at file level, or a constant in a sum it worked out): found by their text, not checked by verify: 1
+  proto/modules/mod/Kit/kit.jai:24:5: u.DRAW_ROUNDED
+
+== names of a new module in code no build compiled (left as they are: check by hand): 5
+  proto/modules/app/app.jai:15:44: draw_area: #if OS == .WINDOWS  print("% %\n", kit.draw_area(r), u.label);      // no build compiles this
+  proto/modules/app/plain.jai:10:5: draw_rect: draw_rect(*u.frame, rect_t.{1, 2, .FILL} + rect_t.{1, 1, .FILL});
+  proto/modules/app/plain.jai:10:25: rect_t: draw_rect(*u.frame, rect_t.{1, 2, .FILL} + rect_t.{1, 1, .FILL});
+  proto/modules/app/plain.jai:10:48: rect_t: draw_rect(*u.frame, rect_t.{1, 2, .FILL} + rect_t.{1, 1, .FILL});
+  proto/modules/app/plain.jai:11:37: draw_sorted: print("% % %\n", kit_total(*u), draw_sorted(*u.frame).count, label_of(*u));
+
+--- proto/modules/app/app.jai
++++ proto/modules/app/app.jai
+@@ -1,16 +1,17 @@
+ // Reaches Kit by a name.
+ #import "Basic";
+ kit :: #import "Kit";
++u :: #import "Kit/draw";
+ 
+ main :: () {
+     u: kit.ui_t;
+     kit.kit_begin(*u, "app");
+     r := kit.kit_box(*u, 3, 4);
+-    line := kit.rect_t.{2, 2, kit.draw_kind_t.LINE};
+-    kit.draw_rect(*u.frame, line);
+-    boxes := kit.rect_t.[.{1, 1, .FILL}, line];
+-    half := 0.5 * kit.DRAW_LIMIT;       // the compiler puts 8 here: no identifier tells of the use
+-    print("% % % % %\n", kit.kit_total(*u), kit.draw_area(r), kit.DRAW_LIMIT, boxes.count, half);
+-    print("% % %\n", kit.kit_corner(), kit.kit_twice(2), kit.draw_area_twice(r));
++    line := u.rect_t.{2, 2, u.draw_kind_t.LINE};
++    u.draw_rect(*u.frame, line);
++    boxes := u.rect_t.[.{1, 1, .FILL}, line];
++    half := 0.5 * u.DRAW_LIMIT;       // the compiler puts 8 here: no identifier tells of the use
++    print("% % % % %\n", kit.kit_total(*u), u.draw_area(r), u.DRAW_LIMIT, boxes.count, half);
++    print("% % %\n", kit.kit_corner(), kit.kit_twice(2), u.draw_area_twice(r));
+     #if OS == .WINDOWS  print("% %\n", kit.draw_area(r), u.label);      // no build compiles this
+ }
+--- proto/modules/mod/Kit/draw/frame.jai
++++ proto/modules/mod/Kit/draw/frame.jai
+@@ -1,8 +1,8 @@
+-frame_t :: struct { rects: [..] rect_t; owner: *ui_t; }
++frame_t :: struct { rects: [..] rect_t; owner: *Kit.ui_t; }
+ 
+ draw_frame_begin :: (frame: *frame_t) {
+     array_reset(*frame.rects);
+-    if frame.owner  kit_note(join("frame of ", frame.owner.label));
++    if frame.owner  Kit.kit_note(join("frame of ", frame.owner.label));
+ }
+ 
+ for_expansion :: (frame: *frame_t, body: Code, flags: For_Flags) #expand {
+--- /dev/null
++++ proto/modules/mod/Kit/draw/module.jai
+@@ -0,0 +1,9 @@
++#import "Basic";
++#import "String";
++#if OS != .PS5  #import "Sort";
++#scope_module
++Kit :: #import "Kit";
++#scope_export
++
++#load "shapes.jai";
++#load "frame.jai";
+--- proto/modules/mod/Kit/draw/shapes.jai
++++ proto/modules/mod/Kit/draw/shapes.jai
+@@ -19,4 +19,4 @@
+ draw_count := 0;
+ 
+ #scope_file
+-clamp_side :: (side: int) -> int { return min(side, DRAW_LIMIT) * SCALE; }
++clamp_side :: (side: int) -> int { return min(side, DRAW_LIMIT) * Kit.SCALE; }
+--- proto/modules/mod/Kit/kit.jai
++++ proto/modules/mod/Kit/kit.jai
+@@ -1,15 +1,15 @@
+-ui_t :: struct { frame: frame_t; label: string; }
++ui_t :: struct { frame: u.frame_t; label: string; }
+ 
+ kit_begin :: (u: *ui_t, label: string) {
+     u.label = label;
+-    draw_frame_begin(*u.frame);
+-    draw_count += 1;
++    u.draw_frame_begin(*u.frame);
++    u.draw_count += 1;
+ }
+ 
+-kit_box :: (u: *ui_t, w: int, h: int, kind := draw_kind_t.FILL) -> rect_t {
+-    r := rect_t.{w, h, kind};
+-    if w > DRAW_LIMIT  r.w = xx floor(DRAW_LIMIT * 1.0);
+-    draw_rect(*u.frame, r);
++kit_box :: (u: *ui_t, w: int, h: int, kind := u.draw_kind_t.FILL) -> u.rect_t {
++    r := u.rect_t.{w, h, kind};
++    if w > u.DRAW_LIMIT  r.w = xx floor(u.DRAW_LIMIT * 1.0);
++    u.draw_rect(*u.frame, r);
+     return r;
+ }
+ 
+@@ -21,7 +21,7 @@
+ 
+ kit_note :: (text: string) { print("note %\n", text); }
+ 
+-#if DRAW_ROUNDED {      // at file level the compiler tells nothing of the name
++#if u.DRAW_ROUNDED {      // at file level the compiler tells nothing of the name
+     kit_corner :: () -> int { return 2; }
+ } else {
+     kit_corner :: () -> int { return 0; }
+--- proto/modules/mod/Kit/module.jai
++++ proto/modules/mod/Kit/module.jai
+@@ -2,10 +2,13 @@
+ #module_parameters (SCALE := 2);
+ #import "Basic";
+ #import "String";
++#import "Math";
++#import "Kit/draw";
++#scope_module
++u :: #import "Kit/draw";
++#scope_export
+ #if OS != .PS5 {
+     #import "Sort";
+ }
+ 
+ #load "kit.jai";
+-#load "draw/shapes.jai";
+-#load "draw/frame.jai";
+-- exit 0

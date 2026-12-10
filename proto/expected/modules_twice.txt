@@ -1,0 +1,4 @@
+$ jai-rename.py --module u=Kit/draw --module kit=Kit/draw --build app/app.jai -import_dir mod --root .
+-- stderr
+jai-rename: --module: u (proto/modules/mod/Kit/draw) and kit (proto/modules/mod/Kit/draw) share a name or a folder
+-- exit 64

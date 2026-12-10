@@ -1,13 +1,13 @@
 $ jai-rename.py --table t3.tsv --build nest.jai --build scope.jai
-jai-rename: 2 builds compiled in Ns (total Ns); 6 rows, 9 declarations, 33 spans in 2 files (12 of them in literals nested in literals, resolved by the collector)
-verify: all 2 builds compile with the rename and every identifier binds as before (147 bindings checked)
+jai-rename: 2 builds compiled in Ns (Ns in all). 6 rows for 9 declarations: 2 files would change (33 names). 12 names in a literal inside a literal, which the tool worked out itself.
+verify: 2 builds compiled with the rename; every name still means what it meant (147 uses checked)
 
 == rows naming several declarations (overloads, or one per #if branch), all renamed: 3
   R.x -> R.left: nest.jai:2, scope.jai:6
   R.w -> R.width: nest.jai:2, scope.jai:6
   H.box -> H.rect: nest.jai:3, scope.jai:7
 
-== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 10
+== old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 10
   proto/main.jai:8:23: x: p := lib.point_t.{x = 1, y = 2};
   proto/main.jai:10:7: x: q.x = 5; q.label = "x";
   proto/main.jai:19:5: x: x += 1;

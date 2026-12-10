@@ -1,0 +1,73 @@
+$ jai-rename.py --module gfx=Lib/gfx --build main.jai -import_dir mod --root . --no-verify
+jai-rename: 1 build compiled in Ns (Ns in all). 1 new module: 4 files would change (9 names).
+verify: not done (--no-verify)
+
+== CLASHES (block --write): 8
+  module gfx: `gfx_total at proto/taken/mod/Lib/core.jai:12:27 stands in a macro and is looked up where the macro is called: as `gfx.gfx_total it works only in a caller that has the name gfx
+  module gfx: gfx is the proc declared at proto/taken/mod/Other/module.jai:1 in 1 place, first proto/taken/main.jai:10:20; there it would mean the new module, which proto/taken/main.jai would import by that name
+  module gfx: the field gfx at proto/taken/mod/Lib/core.jai:1 would hide the module name gfx in 1 place, first proto/taken/mod/Lib/core.jai:1:39
+  module gfx: the local gfx at proto/taken/mod/Lib/core.jai:6 would hide the module name gfx in 1 place, first proto/taken/mod/Lib/core.jai:6:49
+  module gfx: the local gfx at proto/taken/mod/Lib/core.jai:9 would hide the module name gfx in 1 place, first proto/taken/mod/Lib/core.jai:8:13
+  module gfx: the param gfx at proto/taken/mod/Lib/core.jai:4 would hide the module name gfx in 1 place, first proto/taken/mod/Lib/core.jai:4:47
+  module gfx: the param gfx at proto/taken/mod/Lib/core.jai:5 would hide the module name gfx in 1 place, first proto/taken/mod/Lib/core.jai:5:19
+  module gfx: the using of gfx at proto/taken/mod/Lib/core.jai:3 would hide the module name gfx in 1 place, first proto/taken/mod/Lib/core.jai:3:59
+
+== new modules: 1
+  gfx = "Lib/gfx" (proto/taken/mod/Lib/gfx): 1 file, 4 globals; `gfx.` goes before 9 uses outside it; imported from 2 programs and modules
+
+--- proto/taken/main.jai
++++ proto/taken/main.jai
+@@ -2,10 +2,11 @@
+ #import "Basic";
+ #import "Other";
+ lib :: #import "Lib";
++gfx :: #import "Lib/gfx";
+ 
+ main :: () {
+     context_of_lib: lib.ctx_t;
+-    pen: lib.gfx_pen_t;
++    pen: gfx.gfx_pen_t;
+     print("% % % % %\n", lib.lib_with_using(*context_of_lib), lib.lib_param(1), lib.lib_local(), lib.lib_pen(*pen), lib.lib_later());
+     print("% %\n", gfx(1), lib.lib_marked());
+ }
+--- proto/taken/mod/Lib/core.jai
++++ proto/taken/mod/Lib/core.jai
+@@ -1,16 +1,16 @@
+-holder_t :: struct { gfx: int; ten := GFX_TEN; }                // a field
++holder_t :: struct { gfx: int; ten := gfx.GFX_TEN; }                // a field
+ ctx_t :: struct { gfx: int = 5; }
+-lib_with_using :: (using c: *ctx_t) -> int { return gfx + gfx_make(); }     // a field that a `using` parameter brings in
+-lib_param :: (gfx: int) -> int { return gfx + gfx_make(); }     // a parameter
+-lib_pen :: (gfx: *gfx_pen_t) -> int { return gfx.width; }       // a parameter whose own type is the module's
+-lib_local :: () -> int { gfx := 2; return gfx * gfx_make(); }   // a local
++lib_with_using :: (using c: *ctx_t) -> int { return gfx + gfx.gfx_make(); }     // a field that a `using` parameter brings in
++lib_param :: (gfx: int) -> int { return gfx + gfx.gfx_make(); }     // a parameter
++lib_pen :: (gfx: *gfx.gfx_pen_t) -> int { return gfx.width; }       // a parameter whose own type is the module's
++lib_local :: () -> int { gfx := 2; return gfx * gfx.gfx_make(); }   // a local
+ lib_later :: () -> int {
+-    made := gfx_make();     // above a local that the same block declares later
++    made := gfx.gfx_make();     // above a local that the same block declares later
+     gfx := 3;
+     return made + gfx;
+ }
+-lib_mark :: () #expand { `gfx_total += 1; }     // looked up where the macro is called
++lib_mark :: () #expand { `gfx.gfx_total += 1; }     // looked up where the macro is called
+ lib_marked :: () -> int {
+     lib_mark();
+-    return gfx_total;
++    return gfx.gfx_total;
+ }
+--- /dev/null
++++ proto/taken/mod/Lib/gfx/module.jai
+@@ -0,0 +1 @@
++#load "draw.jai";
+--- proto/taken/mod/Lib/module.jai
++++ proto/taken/mod/Lib/module.jai
+@@ -1,3 +1,5 @@
+ #import "Basic";
++#scope_module
++gfx :: #import "Lib/gfx";
++#scope_export
+ #load "core.jai";
+-#load "gfx/draw.jai";
+-- exit 0

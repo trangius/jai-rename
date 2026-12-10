@@ -1,0 +1,37 @@
+$ jai-rename.py --module pen=Lib/pen --build main.jai -import_dir mod --root . --write
+jai-rename: 1 build compiled in Ns (Ns in all). 1 new module: 3 files would change (1 name).
+verify: 1 build compiled with the changes; every name still means what it meant (1 use checked)
+
+== new modules: 1
+  pen = "Lib/pen" (proto/params/mod/Lib/pen): 1 file, 1 global; `pen.` goes before 1 use outside it; imported from 1 program or module
+
+
+wrote 3 files
+-- exit 0
+-- written
+--- main.jai
++++ main.jai
+@@ -1,8 +1,9 @@
+ // Gives Lib a parameter. A module made of Lib/gfx would import Lib without one (test.py, the params cases).
+ #import "Basic";
+ lib :: #import "Lib"(FANCY = true);
++pen :: #import "Lib/pen";
+ 
+ main :: () {
+     lib.lib_set_width(42);
+-    print("% % %\n", lib.lib_kind(), lib.gfx_width(), lib.pen_width());
++    print("% % %\n", lib.lib_kind(), lib.gfx_width(), pen.pen_width());
+ }
+-- written
+--- mod/Lib/module.jai
++++ mod/Lib/module.jai
+@@ -2,4 +2,3 @@
+ #import "Basic";
+ #load "core.jai";
+ #load "gfx/draw.jai";
+-#load "pen/pen.jai";
+-- written
+--- mod/Lib/pen/module.jai
++++ mod/Lib/pen/module.jai
+@@ -0,0 +1 @@
++#load "pen.jai";

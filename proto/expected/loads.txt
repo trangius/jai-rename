@@ -1,0 +1,10 @@
+$ jai-rename.py --module gfx=Lib/gfx --build main.jai -import_dir mod --root .
+jai-rename: 1 build compiled in Ns (Ns in all). Refused: nothing changes.
+verify: not done: the run is refused
+
+== REFUSED: the run can't do this, and writes nothing: 3
+  module gfx: the tool can't move the #load at proto/loads/mod/Lib/module.jai:2: it shares its line with other code. Give it a line of its own, under one #if at most
+  module gfx: the tool can't move the #load at proto/loads/mod/Lib/module.jai:5: it stands under more than one #if. Give it a line of its own, under one #if at most
+  module gfx: the tool can't move the #load at proto/loads/mod/Lib/module.jai:11: it stands in an `else` branch. Give it a line of its own, under one #if at most
+
+-- exit 4

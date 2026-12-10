@@ -4,29 +4,45 @@
 //
 // Records (tab separated, one per line). Only the record_* procedures below write them and only
 // read_result in jai-rename.py reads them:
-//     D  id  name  kind  owner  scope  imported  foreign    a declaration (id = file:line:col of its name)
+//     D  id  name  kind  owner  scope  imported  foreign  type    a declaration (id = file:line:col of its name)
 //     U  id  file  line  col0  col1  how  inferred          an identifier bound to declaration id
 //     M  name  owner  file  line  col0  col1                an identifier that is member `name` of type `owner`,
 //                                                           whose declaration the collector didn't find
 //     I  name  scope  line  col0  id                        a `using` at line:col0 of block `scope` brings in
-//                                                           `name` (declared at id)
-//     F  file                                               a file the build loaded
+//                                                           `name` (declared at id); a `using` parameter does so
+//                                                           from the block's start
+//     F  file  module  entry                                a file the build loaded: the module it is part of (MAIN
+//                                                           for the program, ? if unknown) and that module's first file
+//     P  file  line  col0  module  name                     an `#import "module"` the build compiled
+//     C  id  file  line                                     near this line the compiler put the value of constant
+//                                                           id where its name is written (see `literals`)
+//     X  file  module                                       a plain name in `file` is bound to a global of `module`,
+//                                                           which is not the module `file` is part of
 //     OK | FAIL                                             last line: did the build typecheck
+// With module=DIR (a folder that is to become a module of its own), names are not all that is asked about: every
+// global of a module that has a file under DIR gets a D record, every identifier bound to a global declared
+// under DIR gets a U record, and so does every identifier in a file under DIR that is bound to a global of any
+// module. X is written only then.
 // kind:     a kind_t, in lower case.
+// owner:    the struct or enum of a member; the procedure of a parameter, a return value or a local.
 // scope:    M:module, B:span of a block, P:span of a procedure header that has no body, R:span of a procedure
 //           header (its named return values), S:span of a struct or enum, or ? (span = file:l0:c0:l1:c1).
 // imported: `imported` for the copy of a declaration that a `using` puts in another scope, else empty.
 // foreign:  file:line:col just after `#foreign lib`, if the procedure links the C symbol of its own name.
-// how:      bare (a plain name a local could hide) or dot (after a dot, or naming an argument or a field).
+// type:     the type of a local or a parameter, as type_to_string writes it.
+// name:     the name of `name :: #import`, else empty.
+// how:      bare (a plain name a local could hide), dot (after a dot, or naming an argument or a field) or
+//           import (after the name of an import and a dot).
 // inferred: `inferred` for an identifier in a literal nested in a literal: the typechecker checks those but
 //           keeps no resolved_declaration on them, so the collector resolves them itself (see resolve_nested).
 #import "Basic";
 #import "Compiler";
 #import "String";
 #import "File";
+#import "File_Utilities";
 #import "Hash_Table";
 
-USAGE :: "jai collect.jai - out=FILE names=FILE main=FILE [os=MACOS|WINDOWS|LINUX] [import=DIR]... [tmp=DIR]";
+USAGE :: "jai collect.jai - out=FILE names=FILE main=FILE [os=MACOS|WINDOWS|LINUX] [import=DIR]... [tmp=DIR] [module=DIR]... [mirror=DIR]";
 
 kind_t :: enum {
     UNKNOWN; PROC; MACRO; STRUCT; ENUM; IMPORT; TYPE; CONST; GLOBAL; LOCAL;
@@ -55,6 +71,7 @@ infos:          Table(*Code_Declaration, decl_info_t);   // every declaration of
 out:            String_Builder;
 lines:          Table(string, bool);                     // dedupes U/M/I lines (polymorph instances and macro copies repeat them)
 dotted:         Table(*Code_Node, bool);                 // identifiers after a dot, or naming a field or an argument
+after_import:   Table(*Code_Node, bool);                 // those of them that follow the name of an import
 chosen:         Table(*Code_Node, *Code_Declaration);    // the callee identifier of an overloaded call -> the overload picked
 walked:         Table(*Code_Node, bool);
 struct_members: [..] *Code_Declaration;
@@ -62,6 +79,20 @@ globals:        Table(string, [..] *Code_Declaration);
 struct_nodes:   Table(*Type_Info_Struct, *Code_Struct);
 enum_nodes:     Table(*Type_Info_Enum, *Code_Enum);
 pending:        [..] pending_t;                          // nested literals, resolved once the whole program is in
+iterator_names: Table(*Code_Declaration, *Code_Ident);   // the iterator of `for name: list` -> where `name` is written
+expanded_fors:  [..] *Code_For;                          // in the expression being visited: the named loops a for_expansion runs
+
+new_module_dirs:      [..] string;                             // module=DIR: real paths, each ending in a slash
+mirror_dir:     string;                                  // mirror=DIR: DIR/path stands for /path
+in_new_module_dir:    Table(*Message_File, bool);              // a file -> is it under one of new_module_dirs
+imports_seen:   [..] *Code_Directive_Import;
+named_imports:  Table(*Code_Node, string);               // the #import of each `name :: #import` -> the name
+// Where a constant that is a number meets a number of another type (`0.5 * SIZE`), the compiler puts the
+// constant's own literal, converted, in place of the name: no identifier is left to tell of the use.
+literal_t :: struct { value: *Code_Node; near: *Code_Node; }
+literals:       [..] literal_t;                          // each literal used, and a node that stands beside it
+value_of:       Table(string, *Code_Declaration);        // where a constant's literal stands -> the constant
+plain_modules:  Table(*Message_File, [..] *Message_Import);   // a file -> the other modules whose globals it names plainly
 
 // ---------------------------------------------------------------- places and scopes
 
@@ -69,7 +100,13 @@ file_of :: (n: *Code_Node) -> string {
     if !n.enclosing_load  return "?";
     return n.enclosing_load.fully_pathed_filename;
 }
-id_of   :: (d: *Code_Declaration) -> string { return tprint("%:%:%", file_of(d), d.l0, d.c0); }
+place_of :: (n: *Code_Node) -> string { return sprint("%:%:%", file_of(n), n.l0, n.c0); }
+// A named iterator's declaration has the place of the list it runs over; the name is written before that.
+id_of   :: (d: *Code_Declaration) -> string {
+    found, name := table_find(*iterator_names, d);
+    if found  return tprint("%:%:%", file_of(name), name.l0, name.c0);
+    return tprint("%:%:%", file_of(d), d.l0, d.c0);
+}
 span_of :: (n: *Code_Node) -> string { return tprint("%:%:%:%:%", file_of(n), n.l0, n.c0, n.l1, n.c1); }
 
 import_of :: (n: *Code_Node) -> *Message_Import {
@@ -86,6 +123,39 @@ module_of :: (n: *Code_Node) -> string {
     return imp.module_name;
 }
 
+// The file a path leads to. A path under mirror_dir leads to a file of its own only if the driver wrote one
+// there; then it stands for the real file of the same path.
+real_path :: (path: string) -> string {
+    resolve :: (path: string) -> string {
+        if file_exists(path) {
+            real, ok := get_absolute_path(path);
+            if ok  return real;
+        }
+        folder := path_strip_filename(path);   // a file that isn't there yet: the folder it would be in
+        if folder.count > 1 && file_exists(folder) {
+            real, ok := get_absolute_path(folder);
+            if ok  return tprint("%/%", real, path_filename(path));
+        }
+        return path;
+    }
+    real := resolve(path);
+    if mirror_dir && begins_with(real, mirror_dir)  real = resolve(slice(real, mirror_dir.count, real.count - mirror_dir.count));
+    return real;
+}
+
+// Is the node in a file under one of new_module_dirs?
+in_new_module :: (n: *Code_Node) -> bool {
+    load := n.enclosing_load;
+    if !load || !new_module_dirs.count  return false;
+    found, known := table_find(*in_new_module_dir, load);
+    if found  return known;
+    path := real_path(load.fully_pathed_filename);
+    inside := false;
+    for new_module_dirs  if begins_with(path, it) { inside = true; break; }
+    table_set(*in_new_module_dir, load, inside);
+    return inside;
+}
+
 // The name `#import "name"` gives (a module's import is a .FILE one, so module_of can't say it).
 module_name_of :: (n: *Code_Node) -> string {
     imp := import_of(n);
@@ -98,7 +168,11 @@ scope_text :: (scope: scope_t, d: *Code_Declaration) -> string {
       case .BLOCK;    return tprint("B:%", span_of(scope.node));
       case .HEADER;   return tprint("P:%", span_of(scope.node));   // a procedure header that has no body
       case .RETURNS;  return tprint("R:%", span_of(scope.node));   // a procedure header: its named return values
-      case .TYPE;     return tprint("S:%", span_of(scope.node));   // a struct or an enum
+      case .TYPE;                                                  // a struct or an enum: its body, if it has one
+        body: *Code_Node;
+        if scope.node.kind == .STRUCT  body = (cast(*Code_Struct) scope.node).block;
+        if scope.node.kind == .ENUM    body = (cast(*Code_Enum) scope.node).block;
+        return tprint("S:%", span_of(ifx body then body else scope.node));
       case .UNKNOWN;
         if d.flags & .IS_GLOBAL  return tprint("M:%", module_of(d));
         return "?";
@@ -110,10 +184,24 @@ scope_text :: (scope: scope_t, d: *Code_Declaration) -> string {
 
 wanted :: (name: string) -> bool { return name && table_contains(*names, name); }
 
-// A declaration of a name asked about, with what the caller knows of it. Each one noted gets a D record.
-// `weak` information doesn't replace what is already known.
-note :: (d: *Code_Declaration, kind := kind_t.UNKNOWN, owner := "", scope := scope_t.{}, weak := false) {
-    if !d || !wanted(d.name)  return;
+// Is the declaration asked about: by its name, or as a global of a new module?
+wanted :: (d: *Code_Declaration) -> bool {
+    return wanted(d.name) || ((d.flags & .IS_GLOBAL) && in_new_module(d));
+}
+
+// Is the identifier `n`, bound to `d`, asked about: `d` is, or `n` is in a new module's file and names a global
+// of the program or of a module (the compiler's own modules, Preload and Runtime_Support, are left out).
+wanted_use :: (d: *Code_Declaration, n: *Code_Node) -> bool {
+    if wanted(d)  return true;
+    if !(d.flags & .IS_GLOBAL) || !in_new_module(n)  return false;
+    imp := import_of(d);
+    return imp && (imp.module_type == .FILE || imp.module_type == .MAIN_PROGRAM);
+}
+
+// A declaration asked about (or `asked` by the caller), with what the caller knows of it. Each one noted gets
+// a D record. `weak` information doesn't replace what is already known.
+note :: (d: *Code_Declaration, kind := kind_t.UNKNOWN, owner := "", scope := scope_t.{}, weak := false, asked := false) {
+    if !d || !(asked || wanted(d))  return;
     info := find_or_add(*infos, d);
     if kind != .UNKNOWN       && !(weak && info.kind != .UNKNOWN)        info.kind  = kind;
     if owner                  && !(weak && info.owner)                   info.owner = owner;
@@ -136,10 +224,11 @@ record :: (line: string) {
 }
 
 record_use :: (d: *Code_Declaration, n: *Code_Node, dot: bool, inferred := false) {
-    if !d || !wanted(d.name)  return;
-    note(d);
-    record(tprint("U\t%\t%\t%\t%\t%\t%\t%\n", id_of(d), file_of(n), n.l0, n.c0, n.c1,
-                  ifx dot then "dot" else "bare", ifx inferred then "inferred" else ""));
+    if !d || !wanted_use(d, n)  return;
+    note(d, asked = true);
+    how := ifx dot then "dot" else "bare";
+    if table_contains(*after_import, n)  how = "import";
+    record(tprint("U\t%\t%\t%\t%\t%\t%\t%\n", id_of(d), file_of(n), n.l0, n.c0, n.c1, how, ifx inferred then "inferred" else ""));
 }
 
 record_member :: (name: string, owner: string, n: *Code_Node) {
@@ -152,8 +241,53 @@ record_using :: (m: *Code_Declaration, scope: scope_t, statement: *Code_Node) {
     record(tprint("I\t%\t%\t%\t%\t%\n", m.name, scope_text(scope, m), statement.l0, statement.c0, id_of(m)));
 }
 
-record_file :: (path: string) {
-    record(tprint("F\t%\n", path));
+record_file :: (file: *Message_File) {
+    imp := file.enclosing_import;
+    module, entry := "?", "";
+    if imp {
+        module = ifx imp.module_type == .MAIN_PROGRAM then "MAIN" else imp.module_name;
+        entry  = imp.fully_pathed_filename;
+    }
+    record(tprint("F\t%\t%\t%\n", file.fully_pathed_filename, module, entry));
+}
+
+record_imports :: () {
+    for imports_seen {
+        named, name := table_find(*named_imports, it);
+        record(tprint("P\t%\t%\t%\t%\t%\n", file_of(it), it.l0, it.c0, it.name, ifx named then name else ""));
+    }
+    if new_module_dirs.count  for modules, file: plain_modules {
+        for modules  record(tprint("X\t%\t%\n", file.fully_pathed_filename, it.module_name));
+    }
+}
+
+// Every literal but a constant's own, with the first node after it that was written where it stands.
+note_literals :: (root: *Code_Node, subexpressions: [] *Code_Node) {
+    for subexpressions {
+        if it.kind != .LITERAL  continue;
+        near := root;
+        for i: it_index + 1..subexpressions.count - 1  if subexpressions[i].kind != .LITERAL { near = subexpressions[i]; break; }
+        if near.kind == .DECLARATION && (cast(*Code_Declaration) near).expression == it  continue;
+        array_add(*literals, .{it, near});
+    }
+}
+
+// A literal that stands where a constant's own does is that constant's, put there for its name.
+record_replaced :: () {
+    for literals {
+        found, d := table_find(*value_of, place_of(it.value));
+        if !found || !wanted_use(d, it.near)  continue;
+        note(d, asked = true);
+        record(tprint("C\t%\t%\t%\n", id_of(d), file_of(it.near), it.near.l0));
+    }
+}
+
+// The globals of each module that has a file in a new module: the driver looks names up among them where the
+// compiler binds none, in an #if at file level.
+note_globals_beside_new_modules :: () {
+    beside: Table(*Message_Import, bool);
+    for inside, file: in_new_module_dir  if inside && file.enclosing_import  table_set(*beside, file.enclosing_import, true);
+    for list: globals  for list  if table_contains(*beside, import_of(it))  note(it, asked = true);
 }
 
 record_declarations :: () {
@@ -167,8 +301,13 @@ record_declarations :: () {
             if lib && (!h.foreign_function_name || h.foreign_function_name == d.name)
                 foreign = tprint("%:%:%", file_of(lib), lib.l0, lib.c1);
         }
-        print_to_builder(*out, "D\t%\t%\t%\t%\t%\t%\t%\n", id_of(d), d.name, to_lower_copy(tprint("%", kind),, temp),
-                         info.owner, scope_text(info.scope, d), ifx d.flags & .IS_IMPORTED then "imported" else "", foreign);
+        type := "";
+        if d.type && (kind == .LOCAL || kind == .PARAM) {
+            type = type_to_string(d.type);
+            replace_chars(type, "\t\n", #char " ");
+        }
+        print_to_builder(*out, "D\t%\t%\t%\t%\t%\t%\t%\t%\n", id_of(d), d.name, to_lower_copy(tprint("%", kind),, temp),
+                         info.owner, scope_text(info.scope, d), ifx d.flags & .IS_IMPORTED then "imported" else "", foreign, type);
     }
 }
 
@@ -206,11 +345,30 @@ split_named :: (argument: *Code_Node) -> name: *Code_Node, value: *Code_Node {
 // Before a node's children are visited: the identifiers under it that no local can hide (the typechecker
 // flags few of them), and the overload a call picked.
 mark :: (n: *Code_Node) {
-    dot :: (n: *Code_Node) { if n && n.kind == .IDENT && wanted((cast(*Code_Ident) n).name)  table_set(*dotted, n, true); }
+    dot :: (n: *Code_Node) {
+        if n && n.kind == .IDENT && (new_module_dirs.count || wanted((cast(*Code_Ident) n).name))  table_set(*dotted, n, true);
+    }
+    // `for name: list`: is `name` written out? An iterator nobody named has an identifier too, at the `for`.
+    written :: (name: *Code_Ident, d: *Code_Declaration) -> bool {
+        return name && d && name.name == d.name && name.l0 == name.l1 && name.c1 - name.c0 == name.name.count;
+    }
     if n.kind == {
+      case .FOR;
+        f := cast(*Code_For) n;
+        if written(f.ident_it, f.ident_decl)        table_set(*iterator_names, f.ident_decl, f.ident_it);
+        if written(f.ident_it_index, f.index_decl)  table_set(*iterator_names, f.index_decl, f.ident_it_index);
+        if f.macro_expansion_procedure_call && f.block  array_add(*expanded_fors, f);
       case .BINARY_OPERATOR;   // `a.name`
         b := cast(*Code_Binary_Operator) n;
-        if b.operator_type == #char "."  dot(b.right);
+        if b.operator_type == #char "." {
+            dot(b.right);
+            module := b.left;
+            if module && module.kind == .BINARY_OPERATOR  module = (cast(*Code_Binary_Operator) module).right;   // `a.module.name`
+            if module && module.kind == .IDENT && b.right {
+                d := (cast(*Code_Ident) module).resolved_declaration;
+                if d && d.expression && d.expression.kind == .DIRECTIVE_IMPORT  table_set(*after_import, b.right, true);
+            }
+        }
       case .UNARY_OPERATOR;    // `.NAME`
         u := cast(*Code_Unary_Operator) n;
         if u.operator_type == #char "."  dot(u.subexpression);
@@ -244,10 +402,37 @@ visit :: (n: *Code_Node, item: *item_t) {
         d := id.resolved_declaration;
         overloaded, pick := table_find(*chosen, n);
         if overloaded && pick  d = pick;
-        if d && id.name == d.name  record_use(d, n, is_dotted(id));
+        if d && id.name == d.name {
+            record_use(d, n, is_dotted(id));
+            if new_module_dirs.count && (d.flags & .IS_GLOBAL) && !is_dotted(id) {
+                theirs, ours := import_of(d), import_of(n);
+                if theirs && ours && theirs != ours && theirs.module_type == .FILE {
+                    modules := find_or_add(*plain_modules, n.enclosing_load);
+                    array_add_if_unique(modules, theirs);
+                }
+            }
+        } else if d {
+            // In the body of a loop a for_expansion runs, the iterator's name is bound to the expansion's
+            // own `it`. The innermost such loop that gives the name is the one meant.
+            loop: *Code_For;
+            for expanded_fors  if contains(it.block, n) && (!loop || before(loop.block, it.block)) {
+                if (it.ident_it && it.ident_it.name == id.name) || (it.ident_it_index && it.ident_it_index.name == id.name)  loop = it;
+            }
+            if loop {
+                named := ifx loop.ident_it && loop.ident_it.name == id.name then loop.ident_decl else loop.index_decl;
+                record_use(named, n, dot = false);
+            }
+        }
+      case .DIRECTIVE_IMPORT;
+        array_add_if_unique(*imports_seen, cast(*Code_Directive_Import) n);
+      case .DIRECTIVE_EXISTS;
+        // `#exists(module.name)`: the typechecker leaves `name` unbound, as it does in a nested literal.
+        array_add(*pending, .{(cast(*Code_Directive_Exists) n).query_expression, null, context_of(item)});
       case .DECLARATION;
         d := cast(*Code_Declaration) n;
         note(d);
+        if d.expression && d.expression.kind == .DIRECTIVE_IMPORT  table_set(*named_imports, d.expression, d.name);
+        if (d.flags & .IS_CONSTANT) && d.expression && d.expression.kind == .LITERAL  table_set(*value_of, place_of(d.expression), d);
         if d.flags & .IS_GLOBAL && d.name {
             list := table_find_pointer(*globals, d.name);
             if !list { empty: [..] *Code_Declaration; list = table_set(*globals, d.name, empty); }
@@ -262,15 +447,17 @@ visit :: (n: *Code_Node, item: *item_t) {
         // two is visited last, the other's scope stands.
         b := cast(*Code_Block) n;
         scope := scope_t.{.BLOCK, b};
-        if b.belongs_to_struct  scope = .{.TYPE, b.belongs_to_struct};
-        // `using p;` or `using Macro();` (a Scope): the names it brings in hide others from there on.
-        first_using: *Code_Node;
-        if !b.belongs_to_struct  for b.statements  if it.kind == .USING { first_using = it; break; }
+        owner := ifx item.header then item.header.name else "";
+        if b.belongs_to_struct { scope = .{.TYPE, b.belongs_to_struct}; owner = ""; }
+        // `using p;` or `using Macro();` (a Scope): the names it brings in hide others from there on. With no
+        // such statement they come from a `using` parameter, and hide others in the whole block.
+        first_using: *Code_Node = b;
+        for b.statements  if it.kind == .USING { first_using = it; break; }
         for b.members  if it.kind == .DECLARATION {
             m := cast(*Code_Declaration) it;
             // A `using` copies members in; they keep their own scope.
-            if !(m.flags & .IS_IMPORTED)  note(m, scope = scope, weak = true);
-            else if first_using           record_using(m, scope, first_using);
+            if !(m.flags & .IS_IMPORTED)  note(m, owner = owner, scope = scope, weak = true);
+            else if !b.belongs_to_struct  record_using(m, scope, first_using);
         }
       case .STRUCT;
         s := cast(*Code_Struct) n;
@@ -305,8 +492,9 @@ visit :: (n: *Code_Node, item: *item_t) {
         f := cast(*Code_For) n;
         if f.block {
             scope := scope_t.{.BLOCK, f.block};
-            note(f.ident_decl, .LOCAL, scope = scope);
-            note(f.index_decl, .LOCAL, scope = scope);
+            owner := ifx item.header then item.header.name else "";
+            note(f.ident_decl, .LOCAL, owner, scope);
+            note(f.index_decl, .LOCAL, owner, scope);
             // `for name: list`: the name the user wrote is the iterator's declaration.
             named :: (ident: *Code_Ident, d: *Code_Declaration) { if ident && d && ident.name == d.name  record_use(d, ident, dot = false); }
             named(f.ident_it, f.ident_decl);
@@ -536,6 +724,7 @@ resolve_nested :: (n: *Code_Node, expected: *Type_Info, ctx: *context_t) -> resu
             if left.module {
                 list := table_find_pointer(*globals, id.name);
                 if list  for list.*  if module_name_of(it) == left.module {
+                    table_set(*after_import, b.right, true);
                     record_use(it, b.right, dot = true, inferred = true);
                     return .{type = it.type};
                 }
@@ -609,6 +798,8 @@ usage_error :: (message: string) {
             case "os";     os_name    = v;
             case "import"; array_add(*imports, v);
             case "tmp";    tmp_path   = v;
+            case "module";   array_add(*new_module_dirs, tprint("%/", v));
+            case "mirror"; mirror_dir = v;
             case; usage_error(tprint("unknown argument %", it)); return;
         }
     }
@@ -644,17 +835,19 @@ usage_error :: (message: string) {
             failed = (cast(*Message_Complete) message).error_code != .NONE;
             break;
         }
-        if message.kind == .FILE  record_file((cast(*Message_File) message).fully_pathed_filename);
+        if message.kind == .FILE  record_file(cast(*Message_File) message);
         if message.kind != .TYPECHECKED  continue;
         tc := cast(*Message_Typechecked) message;
         for tc.all {
             item: item_t;
             item.subexpressions = it.subexpressions;
+            expanded_fors.count = 0;
             if it.expression.kind == .PROCEDURE_BODY  item.header = (cast(*Code_Procedure_Body) it.expression).header;
             mark(it.expression);
             for sub: it.subexpressions  mark(sub);
             visit(it.expression, *item);
             for sub: it.subexpressions  visit(sub, *item);
+            note_literals(it.expression, it.subexpressions);
         }
     }
     outside_procedures: item_t;   // struct members see no procedure's blocks or parameters
@@ -662,7 +855,10 @@ usage_error :: (message: string) {
     for pending  resolve_nested(it.node, it.expected, it.ctx);
     compiler_end_intercept(w);
 
+    record_replaced();
+    if new_module_dirs.count  note_globals_beside_new_modules();
     record_declarations();
+    record_imports();
     append(*out, ifx failed then "FAIL\n" else "OK\n");
     write_entire_file(out_path, *out);
 }

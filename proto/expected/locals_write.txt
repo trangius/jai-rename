@@ -1,0 +1,59 @@
+$ jai-rename.py --table rows.tsv --build locals.jai --write
+jai-rename: 1 build compiled in Ns (Ns in all). 6 rows for 7 declarations: 1 file would change (18 names).
+verify: 1 build compiled with the rename; every name still means what it meant (316 uses checked)
+
+== old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 1
+  u: 5 places in 1 file
+
+== old names in comments and strings (never edited): 1
+  proto/locals/locals.jai:16: u in a comment: other :: (u: int) -> int {            // a `u` of another type
+
+
+wrote 1 file
+-- exit 0
+-- written
+--- locals.jai
++++ locals.jai
+@@ -3,29 +3,29 @@
+ #import "Hash_Table";
+ ui_t :: struct { n: int; }
+ total := 0;                           // a local renamed to `total` would hide it
+-count_up :: (u: *ui_t, step: int) -> int {
+-    count := u.n;
+-    for i: 0..step-1  count += i;
+-    return count + total;
++count_up :: (ui: *ui_t, step: int) -> int {
++    sum := ui.n;
++    for i: 0..step-1  sum += i;
++    return sum + total;
+ }
+-show :: (u: *ui_t) {
++show :: (ui: *ui_t) {
+     count := 2;
+-    twin := u;
+-    print("% % %\n", u.n, count, twin.n);
++    twin := ui;
++    print("% % %\n", ui.n, count, twin.n);
+ }
+ other :: (u: int) -> int {            // a `u` of another type
+     { u := "inner"; print("% %\n", u, total); }
+     return u + total;
+ }
+ main :: () {
+-    u := New(ui_t);
+-    u.n = 3;
++    ui := New(ui_t);
++    ui.n = 3;
+     names: Table(string, int);
+     table_set(*names, "a", 1);
+-    for value, key: names  print("% %\n", key, value);
+-    for item: int.[1, 2]  print("%\n", item);
+-    print("% %\n", count_up(u, step = 2), other(1));
+-    show(u);
++    for val, name: names  print("% %\n", name, val);
++    for entry: int.[1, 2]  print("%\n", entry);
++    print("% %\n", count_up(ui, step = 2), other(1));
++    show(ui);
+     print("%\n", total);
+     late := 2;
+     print("%\n", late);

@@ -1,10 +1,10 @@
 $ jai-rename.py --table t4.tsv --build ov.jai --report report.txt --diff rename.diff
-jai-rename: 1 builds compiled in Ns (total Ns); 1 rows, 2 declarations, 4 spans in 1 files (0 of them in literals nested in literals, resolved by the collector)
-verify: all 1 builds compile with the rename and every identifier binds as before (3 bindings checked)
+jai-rename: 1 build compiled in Ns (Ns in all). 1 row for 2 declarations: 1 file would change (4 names).
+verify: 1 build compiled with the rename; every name still means what it meant (3 uses checked)
 
 == rows naming several declarations (overloads, or one per #if branch), all renamed: 1
 
-== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 2
+== old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 2
 (full report: report.txt)
 diff: rename.diff
 -- exit 0

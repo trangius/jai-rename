@@ -1,0 +1,68 @@
+$ jai-rename.py --table clashes.tsv --build locals.jai
+jai-rename: 1 build compiled in Ns (Ns in all). 5 rows for 5 declarations: 1 file would change (12 names).
+verify: FAILED: with the rename, 1 build did not compile and 0 names changed meaning
+
+== VERIFY FAILED (blocks --write): 1
+  locals.jai: proto/locals/locals.jai:29,18: Error: Identifier 'total' is used here but shadowed later in the same block, so it is being used before declared.
+
+== clashes: the likely cause of the failed verify: 9
+  count_up{count} -> count_up{step}: step already declared in the same scope at proto/locals/locals.jai:6 (param)
+  count_up{count} -> count_up{step}: the use at proto/locals/locals.jai:8:23 would bind to the param step at proto/locals/locals.jai:6
+  count_up{count} -> count_up{step}: the use at proto/locals/locals.jai:9:12 would bind to the param step at proto/locals/locals.jai:6
+  count_up{count} -> count_up{step}: would capture the use at proto/locals/locals.jai:8:15 of step declared at proto/locals/locals.jai:6
+  main{late} -> total: the use at proto/locals/locals.jai:29:18 of total declared at proto/locals/locals.jai:5 would stand above a total of its own block
+  show{count} -> show{twin}: the use at proto/locals/locals.jai:14:27 would bind to the local twin at proto/locals/locals.jai:13
+  show{count} -> show{twin}: twin already declared in the same scope at proto/locals/locals.jai:13 (local)
+  show{count} -> show{twin}: would capture the use at proto/locals/locals.jai:14:34 of twin declared at proto/locals/locals.jai:13
+  {u: string} -> {total}: would capture the use at proto/locals/locals.jai:17:39 of total declared at proto/locals/locals.jai:5
+
+== old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 1
+  u: 5 places in 1 file
+
+== old names in comments and strings (never edited): 1
+  proto/locals/locals.jai:16: u in a comment: other :: (u: int) -> int {            // a `u` of another type
+
+--- proto/locals/locals.jai
++++ proto/locals/locals.jai
+@@ -4,29 +4,29 @@
+ ui_t :: struct { n: int; }
+ total := 0;                           // a local renamed to `total` would hide it
+ count_up :: (u: *ui_t, step: int) -> int {
+-    count := u.n;
+-    for i: 0..step-1  count += i;
+-    return count + total;
++    step := u.n;
++    for i: 0..step-1  step += i;
++    return step + total;
+ }
+ show :: (u: *ui_t) {
+-    count := 2;
++    twin := 2;
+     twin := u;
+-    print("% % %\n", u.n, count, twin.n);
++    print("% % %\n", u.n, twin, twin.n);
+ }
+ other :: (u: int) -> int {            // a `u` of another type
+-    { u := "inner"; print("% %\n", u, total); }
++    { total := "inner"; print("% %\n", total, total); }
+     return u + total;
+ }
+ main :: () {
+     u := New(ui_t);
+     u.n = 3;
+-    names: Table(string, int);
+-    table_set(*names, "a", 1);
+-    for value, key: names  print("% %\n", key, value);
++    value: Table(string, int);
++    table_set(*value, "a", 1);
++    for value, key: value  print("% %\n", key, value);
+     for item: int.[1, 2]  print("%\n", item);
+     print("% %\n", count_up(u, step = 2), other(1));
+     show(u);
+     print("%\n", total);
+-    late := 2;
+-    print("%\n", late);
++    total := 2;
++    print("%\n", total);
+ }
+-- exit 0

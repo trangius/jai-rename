@@ -1,6 +1,6 @@
 $ jai-rename.py --table bad.tsv --build main.jai -import_dir mod
-jai-rename: 1 builds compiled in Ns (total Ns); 1 rows, 1 declarations, 2 spans in 2 files (0 of them in literals nested in literals, resolved by the collector)
-verify: all 1 builds compile with the rename and every identifier binds as before (2 bindings checked)
+jai-rename: 1 build compiled in Ns (Ns in all). 1 row for 1 declaration: 2 files would change (2 names).
+verify: 1 build compiled with the rename; every name still means what it meant (2 uses checked)
 
 == table rows skipped: 7
   line 2: point_t.x	kind_t.px (the new name is not in point_t: a rename can't move a declaration)

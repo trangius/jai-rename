@@ -1,11 +1,12 @@
 $ jai-rename.py --table t2.tsv --build main.jai -import_dir mod --write --no-verify
-jai-rename: 1 builds compiled in Ns (total Ns); 3 rows, 4 declarations, 16 spans in 2 files (0 of them in literals nested in literals, resolved by the collector)
+jai-rename: 1 build compiled in Ns (Ns in all). 3 rows for 4 declarations: 2 files would change (16 names).
 verify: not done (--no-verify)
 
-== CLASHES (block --write): 3
+== CLASHES (block --write): 4
   point_t.x -> point_t.y: the use at proto/main.jai:19:5 would bind to the using of y at proto/main.jai:18
   point_t.x -> point_t.y: y already declared in the same scope at proto/mod/Lib/module.jai:5 (field)
   text -> n: the use at proto/main.jai:16:29 would bind to the local n at proto/main.jai:15
+  text -> n: the use at proto/main.jai:7:10 would stand above the local n that its block declares at proto/main.jai:15
 
 == rows naming several declarations (overloads, or one per #if branch), all renamed: 1
   text -> n: module.jai:3, module.jai:4
@@ -14,7 +15,7 @@ verify: not done (--no-verify)
   proto/main.jai:24: #insert-generated code uses text
   proto/main.jai:25: #insert-generated code uses text
 
-== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 10
+== old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 10
   proto/mod/Lib/module.jai:10:41: text: #if FANCY { fancy :: () -> int { return text("fancy"); } }
   proto/nest.jai:2:15: x: R :: struct { x, w: float; }
   proto/nest.jai:6:22: x: h := H.{box=.{lb.x+lb.w, 2}, n=1};

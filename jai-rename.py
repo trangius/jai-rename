@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""jai-rename: rename Jai declarations and exactly their uses, as the compiler resolves them.
+"""jai-rename: rename Jai declarations and exactly their uses, as the compiler resolves them, and make a
+folder of a module a module of its own (--module).
 
 README.md says how to use it and --help lists the options. Dry run by default: prints a report and a
 unified diff; --write rewrites the files.
 """
 import argparse
+import bisect
 import collections
 import concurrent.futures
 import difflib
@@ -25,6 +27,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 COLLECT = os.path.join(HERE, "collect.jai")
 
 IDENT_RE = r"[A-Za-z_][A-Za-z0-9_]*"
+REPLACED_WITHIN = 3     # lines: how far from the line the collector gives a constant's replaced name is looked for
 IDENT = re.compile(IDENT_RE.encode())
 IDENT_CHAR = re.compile(rb"[A-Za-z0-9_]")
 HERE_STRING = re.compile(rb"#string(?:,\w+)*[ \t]+(\w+)")
@@ -40,7 +43,7 @@ NOT_CODE_KINDS = {"theme_color", "theme_style"}                     # table rows
 
 BUILD_OPTIONS = ("-import_dir", "-os", "-param")                    # in a --build; each takes one value
 
-EXIT_CLASHES, EXIT_BUILD_FAILED, EXIT_VERIFY_FAILED, EXIT_USAGE = 1, 2, 3, 64
+EXIT_CLASHES, EXIT_BUILD_FAILED, EXIT_VERIFY_FAILED, EXIT_REFUSED, EXIT_USAGE = 1, 2, 3, 4, 64
 
 
 def warn(message):
@@ -88,19 +91,24 @@ class Area(NamedTuple):
         return is_under(path, self.roots) and not is_under(path, self.skip)
 
     def may_rename_in(self, path):
-        """May a declaration in this file be renamed?"""
-        return is_under(path, self.decl_roots) and not is_under(path, self.skip)
+        """May a declaration in this file be renamed? A --decls-in given inside a --skip stands: its
+        declarations are renamed and its files left alone."""
+        return any(is_under(path, [d]) and (is_under(d, self.skip) or not is_under(path, self.skip))
+                   for d in self.decl_roots)
 
 
 # ---------------------------------------------------------------- table
 
 def split_name(text):
-    """`owner(name)` -> (owner, name, True), `owner.name` -> (owner, name, False), `name` -> ("", name, False)."""
-    parameter = re.fullmatch(r"(\w+)\((\w+)\)", text)
-    if parameter:
-        return parameter.group(1), parameter.group(2), True
+    """A name of the table -> (owner, name, place, type). `owner(name)` is a parameter and `owner{name}` a local
+    of a procedure; either may leave the owner out and may give a type, `{name: type}`. `owner.name` is a
+    member and `name` a global: their place is ""."""
+    inside = re.fullmatch(r"(\w*)([({])\s*(\w+)\s*(?::\s*(.+?))?\s*([)}])", text)
+    if inside and inside.group(2) + inside.group(5) in ("()", "{}"):
+        place = "param" if inside.group(2) == "(" else "local"
+        return inside.group(1), inside.group(3), place, "".join((inside.group(4) or "").split())
     owner, _, name = text.rpartition(".")
-    return owner, name, False
+    return owner, name, "", ""
 
 
 class Row:
@@ -109,14 +117,16 @@ class Row:
     def __init__(self, line_no, old, new, kind):
         """Raises ValueError, saying why, for a line that can't be a rename."""
         self.line_no, self.old, self.new = line_no, old, new
-        self.owner, self.name, is_parameter = split_name(old)
-        new_owner, self.new_name, new_is_parameter = split_name(new)
-        self.kind = kind or ("param" if is_parameter else "")
+        self.owner, self.name, self.place, self.type = split_name(old)
+        new_owner, self.new_name, new_place, new_type = split_name(new)
+        self.kind = kind or ("param" if self.place == "param" else "")
         if kind in NOT_CODE_KINDS:
             raise ValueError(f"kind {kind} is not a code name")
         if not re.fullmatch(IDENT_RE, self.name) or not re.fullmatch(IDENT_RE, self.new_name):
             raise ValueError("not a name")
-        if new_owner and (new_owner, new_is_parameter) != (self.owner, is_parameter):
+        if new_type:
+            raise ValueError("the new name can't give a type: a rename doesn't change one")
+        if (new_owner or new_place) and (new_owner, new_place) != (self.owner, self.place):
             raise ValueError(f"the new name is not in {self.owner or 'the same scope'}: a rename can't move a declaration")
         if self.name == self.new_name:
             raise ValueError("same name")
@@ -179,8 +189,12 @@ class Build:
             path = real(path[len(self.mirror):])
         return path
 
+    def import_dirs(self):
+        """Where the compiler looks for this build's modules, before its own."""
+        return self.imports + [os.path.join(os.path.dirname(self.main), "modules")]
+
     def find_module(self, module):
-        for d in self.imports + [os.path.join(os.path.dirname(self.main), "modules")]:
+        for d in self.import_dirs():
             path = os.path.join(d, module, "module.jai")
             if os.path.exists(path):
                 return path
@@ -255,9 +269,67 @@ def parse_builds(spec):
         files = [f for f in sorted(glob.glob(args[at])) if declares_main(f)]
         if not files:
             die(f"build '{spec}': no file matches")
+    elif not os.path.isfile(args[at]):
+        die(f"build '{spec}': no file {args[at]}")
     return [Build(shlex.join(args[:at] + [f] + args[at + 1:]), real(f), [real(d) for d in values["-import_dir"]],
                   values["-os"][-1] if values["-os"] else "", dict(params))
             for f in files]
+
+
+class NewModule:
+    """A folder of a module that is to become a module of its own (--module)."""
+
+    def __init__(self, name, import_string, folder):
+        self.name = name                    # what an importer calls it
+        self.import_string = import_string  # what an importer imports
+        self.folder = folder
+        self.entry = os.path.join(folder, "module.jai")     # the file the run makes
+        self.files = []                     # the files in the folder that the builds load
+        self.parents = set()                  # the first files of the programs and modules those are part of today
+        self.imports = {}                   # what its own files then need to import: text -> why
+
+    def __str__(self):
+        return f"module {self.name}"
+
+
+def names_declared_in(folder):
+    """The names the files of a folder declare with `::`, or unindented: its globals, and some more."""
+    names = set()
+    for path in glob.glob(os.path.join(folder, "**", "*.jai"), recursive=True):
+        with open(path, "rb") as f:
+            names.update(name.decode() for name in re.findall(rb"^(?:\s*(\w+)\s*::|(\w+)\s*:)", f.read(), re.M)
+                         for name in name if name)
+    return names
+
+
+def parse_new_module(spec, builds):
+    """One --module text, `[NAME=]IMPORT[:FOLDER]`. Without FOLDER, it is the folder IMPORT names in the builds'
+    import dirs."""
+    found = re.fullmatch(r"(?:(\w+)=)?([\w./-]+?)(?::(.+))?", spec)
+    if not found:
+        die(f"--module {spec}: want [NAME=]IMPORT[:FOLDER]")
+    import_string = found.group(2).strip("/")
+    name = found.group(1) or os.path.basename(import_string)
+    if not re.fullmatch(IDENT_RE, name):
+        die(f"--module {spec}: {name} is not a name; give one with NAME=")
+    named = (os.path.join(d, import_string) for build in builds for d in build.import_dirs())
+    folders = {real(folder) for folder in named if os.path.isdir(folder)}
+    if found.group(3):
+        folder = real(found.group(3))
+        if not os.path.isdir(folder):
+            die(f"--module {spec}: no folder {folder}")
+        if folder not in folders:
+            die(f'--module {spec}: #import "{import_string}" would not find {folder}: no build\'s import dirs hold '
+                f"it under that name")
+    else:
+        if not folders:
+            die(f"--module {spec}: no build's import dirs hold a folder {import_string}; say which with :FOLDER")
+        if len(folders) > 1:
+            die(f"--module {spec}: the builds' import dirs hold several folders {import_string}; say which with :FOLDER")
+        folder = folders.pop()
+    if os.path.exists(os.path.join(folder, "module.jai")):
+        die(f"--module {spec}: {folder} has a module.jai: it is a module already")
+    return NewModule(name, import_string, folder)
 
 
 # ---------------------------------------------------------------- source
@@ -315,6 +387,14 @@ class Source:
         stop = max(end - 1, start + len(name) + 2) if end > col else len(text)
         found = word_pattern(name).search(text, max(0, start), stop)
         return found.start() + 1 if found else None
+
+    @functools.cached_property
+    def places_named(self):
+        """name -> [(line, col)]: where it stands as an identifier."""
+        found = collections.defaultdict(list)
+        for line, col, name in self.tokens.idents:
+            found[name].append((line, col))
+        return found
 
     @functools.cached_property
     def tokens(self):
@@ -406,6 +486,7 @@ class Session(NamedTuple):
     tmp: str            # a folder of its own, removed at the end
     names_file: str     # the names asked about, one a line
     jobs: int           # builds compiled at once
+    new_modules: list         # the folders that are to become modules
 
 
 # ---------------------------------------------------------------- what the collector says
@@ -446,15 +527,21 @@ class Scope(NamedTuple):
         line0, col0, line1, col1 = self.span
         return self.where == at.file and (line0, col0) <= (at.line, at.col) <= (line1, col1)
 
+    def inside(self, other):
+        """Is this block one of those in the block `other`?"""
+        return self.is_block and other.is_block and self != other and self.where == other.where \
+            and other.span[:2] <= self.span[:2] and self.span[2:] <= other.span[2:]
+
 
 class DeclRecord(NamedTuple):
     id: Loc
     name: str
     kind: str
-    owner: str                  # the struct or enum of a member, the procedure of a parameter
+    owner: str                  # the struct or enum of a member, the procedure of a parameter or a local
     scope: Scope
     imported: bool              # the copy a `using` put in another scope
     foreign: Optional[Loc]      # just after `#foreign lib`, if the procedure links the C symbol of its own name
+    type: str                   # of a local or a parameter, without spaces
 
 
 class Use(NamedTuple):
@@ -462,6 +549,7 @@ class Use(NamedTuple):
     at: Loc
     dot: bool                   # after a dot, or naming a field or an argument: no local can hide it
     inferred: bool              # resolved by the collector, not the typechecker
+    qualified: bool             # after the name of an import and a dot
 
 
 class Member(NamedTuple):
@@ -480,6 +568,13 @@ class Using(NamedTuple):
     decl: Loc
 
 
+class ImportLine(NamedTuple):
+    """An `#import "module"` some build compiled."""
+    at: Loc
+    module: str
+    named: str                  # the name of `name :: #import`, else ""
+
+
 class Result(NamedTuple):
     """One build, compiled."""
     build: Build
@@ -491,6 +586,9 @@ class Result(NamedTuple):
     uses: list
     members: list
     usings: list
+    modules: dict               # file -> (the module it is part of, as its importers name it; that module's first file)
+    imports: list               # of ImportLine
+    plain: list                 # (file, module): the file names a global of that other module without a qualifier
 
 
 def on_name(sources, at, name, end=0):
@@ -501,9 +599,10 @@ def on_name(sources, at, name, end=0):
     return at._replace(col=col) if col else at
 
 
-def read_result(build, sources, generated, exit_status, log, lines):
+def read_result(build, sources, seen, generated, exit_status, log, lines):
     """The collector's records, which the top of collect.jai describes, as tuples: every path that of the
-    real file, and every column on the name it is about."""
+    real file, and every column on the name it is about. `seen` holds the lines already read in this round
+    of compiling: most of a build's lines are another build's too."""
     path = build.real_path
 
     def on(at, name, end=0):
@@ -525,33 +624,75 @@ def read_result(build, sources, generated, exit_status, log, lines):
         file, *span = rest.rsplit(":", 4)
         return Scope(kind, path(file), tuple(int(n) for n in span))
 
-    fields = [line.split("\t") for line in lines if line]
-    ids = {f[1]: (on(loc(f[1]), f[2]), f[2]) for f in fields if f[0] == "D"}     # the collector's id -> (id, name)
-    files, decls, uses, members, usings = [], [], [], [], []
-    for tag, *f in fields:
-        if tag == "D":
-            raw_id, name, kind, owner, where, imported, foreign = f
+    lines = [line for line in lines if line]
+    ids = {}            # the collector's id -> the declaration's record
+    decls, uses, members, usings, files, modules, imports, plain, replaced = [], [], [], [], [], {}, [], [], []
+    for line in lines:
+        if line[:2] != "D\t":
+            continue
+        known = seen.get(line)
+        if not known:
+            _, raw_id, name, kind, owner, where, imported, foreign, type = line.split("\t")
             if kind not in KINDS:
                 raise RuntimeError(f"collect.jai wrote a kind jai-rename.py doesn't know: {kind}")
-            decls.append(DeclRecord(ids[raw_id][0], name, kind, owner, scope(where), imported == "imported",
-                                    loc(foreign) if foreign else None))
-        elif tag == "U":
-            raw_id, file, line, col, end, how, inferred = f
-            decl, name = ids[raw_id]
-            at = on(Loc(path(file), int(line), int(col)), name, int(end))
-            uses.append(Use(decl, at, how == "dot", inferred == "inferred"))
-        elif tag == "M":
-            name, owner, file, line, col, end = f
-            members.append(Member(name, owner, on(Loc(path(file), int(line), int(col)), name, int(end))))
-        elif tag == "I":
-            name, where, line, col, raw_id = f
-            usings.append(Using(name, scope(where), int(line), int(col), on(loc(raw_id), name)))
-        elif tag == "F":
-            files.append(os.path.normpath(f[0]))
-        elif tag not in ("OK", "FAIL"):
-            raise RuntimeError(f"collect.jai wrote a record jai-rename.py doesn't know: {tag}")
-    ok = exit_status == 0 and bool(fields) and fields[-1] == ["OK"]
-    return Result(build, ok, log, generated, files, decls, uses, members, usings)
+            known = seen[line] = raw_id, DeclRecord(on(loc(raw_id), name), name, kind, owner, scope(where),
+                                                    imported == "imported", loc(foreign) if foreign else None,
+                                                    "".join(type.split()))
+        ids[known[0]] = known[1]
+        decls.append(known[1])
+    for line in lines:
+        tag = line[:2]
+        if tag == "D\t":
+            continue
+        known = seen.get(line)
+        if tag == "U\t":
+            if not known:
+                _, raw_id, file, line_no, col, end, how, inferred = line.split("\t")
+                decl = ids[raw_id]
+                at = on(Loc(path(file), int(line_no), int(col)), decl.name, int(end))
+                known = seen[line] = Use(decl.id, at, how != "bare", inferred == "inferred", how == "import")
+            uses.append(known)
+        elif tag == "M\t":
+            _, name, owner, file, line_no, col, end = line.split("\t")
+            members.append(Member(name, owner, on(Loc(path(file), int(line_no), int(col)), name, int(end))))
+        elif tag == "I\t":
+            _, name, where, line_no, col, raw_id = line.split("\t")
+            usings.append(Using(name, scope(where), int(line_no), int(col), on(loc(raw_id), name)))
+        elif tag == "F\t":
+            _, file, module, entry = line.split("\t")
+            files.append(os.path.normpath(file))
+            main = path(build.main) if module == "MAIN" else ""
+            modules[path(file)] = module, path(entry) if entry else main
+        elif tag == "P\t":
+            _, file, line_no, col, module, named = line.split("\t")
+            imports.append(ImportLine(Loc(path(file), int(line_no), int(col)), module, named))
+        elif tag == "C\t":
+            replaced.append(line)
+        elif tag == "X\t":
+            _, file, module = line.split("\t")
+            plain.append((path(file), module))
+        elif line not in ("OK", "FAIL"):
+            raise RuntimeError(f"collect.jai wrote a record jai-rename.py doesn't know: {line}")
+    # Where the compiler put a constant's value for its name, the name is found by its text: every one
+    # near the line that nothing is bound to, plain or after the name of an import.
+    bound = {use.at for use in uses} if replaced else ()
+    import_names = {line.named for line in imports}
+    for line in replaced:
+        known = seen.get(line)
+        if known is None:
+            _, raw_id, file, line_no = line.split("\t")
+            decl, file, source = ids[raw_id], path(file), sources.get(path(file))
+            known = seen[line] = []
+            for at_line, col in source.places_named.get(decl.name, ()) if source else ():
+                at = Loc(file, at_line, col)
+                before = AFTER_A_NAME.search(source.lines[at_line - 1][:col - 1])
+                after_import = bool(before.group(2)) and (before.group(1) or b"").decode() in import_names
+                if abs(at_line - int(line_no)) <= REPLACED_WITHIN and at not in bound and at != decl.id \
+                        and (after_import or not before.group(2)):
+                    known.append(Use(decl.id, at, after_import, False, after_import))
+        uses.extend(known)
+    ok = exit_status == 0 and bool(lines) and lines[-1] == "OK"
+    return Result(build, ok, log, generated, files, decls, uses, members, usings, modules, imports, plain)
 
 
 def run_collector(build, session):
@@ -565,6 +706,9 @@ def run_collector(build, session):
     if build.os:
         command.append(f"os={build.os}")
     command += [f"import={d}" for d in [build.shim_dir] + build.imports if d]
+    command += [f"module={new_module.folder}" for new_module in session.new_modules]
+    if build.mirror and session.new_modules:
+        command.append(f"mirror={build.mirror}")
     done = subprocess.run(command, capture_output=True, text=True, cwd=os.path.dirname(build.main))
     lines = read_text(out).split("\n") if os.path.exists(out) else []
     return generated, done.returncode, done.stdout + done.stderr, lines
@@ -574,7 +718,8 @@ def compile_all(builds, sources, session):
     """Compiles the builds, several at once. `sources` is the text they are compiled from."""
     with concurrent.futures.ThreadPoolExecutor(session.jobs) as pool:
         outputs = list(pool.map(lambda build: run_collector(build, session), builds))
-    return [read_result(build, sources, *output) for build, output in zip(builds, outputs)]
+    seen = {}
+    return [read_result(build, sources, seen, *output) for build, output in zip(builds, outputs)]
 
 
 def first_error(log):
@@ -590,47 +735,77 @@ class Decl(NamedTuple):
     owner: str
     scope: Scope
     foreign: Optional[Loc]
+    types: frozenset    # of a local or a parameter: its type, or one for each way a polymorph was compiled
+
+    @property
+    def is_local(self):
+        """Declared in a procedure's body."""
+        return self.scope.kind == "B" and self.kind != "param"
 
 
 class Program(NamedTuple):
-    """What all the builds together say about the table's names."""
+    """What all the builds together say about the names asked about."""
     decls: dict         # id -> Decl
     by_name: dict       # name -> [id], in order
     uses: dict          # id -> {(Loc, dot)}
     inferred: set       # the Locs of uses the collector resolved itself
+    qualified: set      # the Locs of uses that follow the name of an import and a dot
+    untold: set         # the Locs of uses found by their text (add_untold_uses)
     usings: set         # of Using
+    entries: dict       # file -> the first files of the programs and modules it is part of
+    module_names: dict  # a module's first file -> what its importers import; MAIN for a program
+    imports: set        # of ImportLine
+    plain: dict         # file -> the other modules whose globals it names without a qualifier
 
 
 def merge(results):
-    records = collections.defaultdict(list)
+    records = collections.defaultdict(set)
     uses = collections.defaultdict(set)
-    inferred, usings, members = set(), set(), set()
+    inferred, qualified, usings, members, imports = set(), set(), set(), set(), set()
+    entries, plain, module_names = collections.defaultdict(set), collections.defaultdict(set), {}
+    different = {}      # the builds share most of their records: each is looked at once
     for result in results:
         for record in result.decls:
-            records[record.id].append(record)
+            different[id(record)] = record
         for use in result.uses:
-            uses[use.decl].add((use.at, use.dot))
-            if use.inferred:
-                inferred.add(use.at)
+            different[id(use)] = use
         usings.update(result.usings)
         members.update(result.members)
+        imports.update(result.imports)
+        for file, (module, entry) in result.modules.items():
+            if entry:
+                entries[file].add(entry)
+                module_names[entry] = module
+        for file, module in result.plain:
+            plain[file].add(module)
+    for record in different.values():
+        if isinstance(record, DeclRecord):
+            records[record.id].add(record)
+        else:
+            uses[record.decl].add((record.at, record.dot))
+            if record.inferred:
+                inferred.add(record.at)
+            if record.qualified:
+                qualified.add(record.at)
 
     # One declaration, many records (builds, `using` copies): the declaration's own record wins.
     def own_first(r):
         return r.imported, r.kind == "local", r.scope.kind == "?", r.kind, r.owner, r.scope, r.foreign or ()
     decls, by_name = {}, collections.defaultdict(list)
-    for id in sorted(records):
-        best, *others = sorted(records[id], key=own_first)
+    for decl in sorted(records):
+        best, *others = sorted(records[decl], key=own_first)
         owner = best.owner or next((r.owner for r in others if r.owner), "")
-        decls[id] = Decl(id, best.name, best.kind, owner, best.scope, best.foreign)
-        by_name[best.name].append(id)
+        decls[decl] = Decl(decl, best.name, best.kind, owner, best.scope, best.foreign,
+                           frozenset(r.type for r in records[decl] if r.type))
+        by_name[best.name].append(decl)
 
     for member in members:
-        for id in by_name.get(member.name, ()):
-            if decls[id].owner == member.owner and decls[id].kind in MEMBER_KINDS:
-                uses[id].add((member.at, True))
+        for decl in by_name.get(member.name, ()):
+            if decls[decl].owner == member.owner and decls[decl].kind in MEMBER_KINDS:
+                uses[decl].add((member.at, True))
                 inferred.add(member.at)
-    return Program(decls, dict(by_name), dict(uses), inferred, usings)
+    return Program(decls, dict(by_name), dict(uses), inferred, qualified, set(), usings, dict(entries), module_names,
+                   imports, dict(plain))
 
 
 # ---------------------------------------------------------------- the plan
@@ -638,23 +813,119 @@ def merge(results):
 class Edit(NamedTuple):
     old: str            # what is written at the edit's Loc; "" for an insertion
     new: str
-    row: Row
+    row: object         # the Row or the NewModule it is made for
+    prefix: str = ""    # goes in before `new`: a module's name and a dot
+
+
+class Changes:
+    """What is to change in the files' text."""
+
+    def __init__(self):
+        self.spans = {}                                 # Loc -> Edit
+        self.added = collections.defaultdict(list)      # (file, line) -> lines to put in after that line; line 0 is the top
+        self.removed = set()                            # (file, line)
+        self.created = {}                               # a new file -> its text
+
+    def __bool__(self):
+        return bool(self.spans or self.added or self.removed or self.created)
+
+    def with_those_of(self, other):
+        """Both together. The two never change the same file."""
+        both = Changes()
+        both.spans = {**self.spans, **other.spans}
+        both.added.update(self.added)
+        both.added.update(other.added)
+        both.removed = self.removed | other.removed
+        both.created = {**self.created, **other.created}
+        return both
+
+    def files(self):
+        return {at.file for at in self.spans} | {file for file, _ in self.added} | {file for file, _ in self.removed} \
+            | self.created.keys()
+
+
+class Draft:
+    """The changes as they are planned, and what stands in their way."""
+
+    def __init__(self, area, builds, sources, tmp):
+        self.area, self.builds, self.sources, self.tmp = area, builds, sources, tmp
+        self.mine = Changes()                   # in the files the run may edit
+        self.elsewhere = Changes()              # in the others: verify makes them too, in its own copy of the files
+        self.problems = []                      # places that should be edited and can't be
+        self.refused = []                       # why the run can't do what it is asked: nothing is written then
+        self.untold = {}                        # a place found by its text alone -> what is written there
+        self.generated = set()                  # uses in #insert-generated code
+        self.outside = collections.Counter()    # file outside --root -> uses left alone in it
+
+    def changes(self, file):
+        return self.mine if self.area.may_edit(file) else self.elsewhere
+
+    def is_generated(self, file):
+        return os.path.basename(file).startswith(".added_strings") or file.startswith(self.tmp)
+
+    def file_written_in(self, at):
+        """The file `at` is in; for a place in #insert-generated code, the file its #insert stands in."""
+        for _ in range(8):      # an #insert's text may hold an #insert
+            if not self.is_generated(at.file):
+                break
+            file, _, line = generated_from(self.sources.get(at.file), at).rpartition(":")
+            if not file:
+                break
+            at = Loc(real(file), int(line), 1)
+        return at.file
+
+    def spot(self, at, name, what, row):
+        """The changes that an edit of `name` at `at` goes in. None, with the reason noted, if it can't be made."""
+        source = self.sources.get(at.file)
+        if not source or self.is_generated(at.file):
+            self.generated.add(f"{generated_from(source, at)}: #insert-generated code uses {name}")
+            return None
+        mine = self.area.may_edit(at.file)
+        if not mine:
+            self.outside[at.file] += 1      # counted and left alone, so a problem there is not one of this run
+        problem = ""
+        if any(at.line in build.shim_lines.get(at.file, ()) for build in self.builds):
+            problem = f"{row}: {at.file}:{at.line}: on a line a -param shim changed; not edited"
+        elif not source.has_name(at.line, at.col, name):
+            problem = f"{row}: {at}: the {what} is not written '{name}' here: {source.line_text(at.line).strip()}"
+        if not problem:
+            return self.mine if mine else self.elsewhere
+        if mine:
+            self.problems.append(problem)
+        return None
+
+
+class Move(NamedTuple):
+    """What --module does, beside the changes themselves."""
+    summary: list           # a line for each new module
+    outside: list           # the names a new module's files use of the modules it leaves
+    replaced: set           # where a qualifier gives way to a new module's name
+    plain_in: dict          # a program's or module's first file -> the new modules it then imports without a name
+    plain_in_new: dict      # a new module's first file -> the modules it imports without a name, as import strings
+    clashes: list
+    clashes_outside: list   # those in files the run leaves alone
+    warnings: list
 
 
 class Plan(NamedTuple):
     program: Program
     rename: dict            # declaration id -> the row that renames it
-    edits: dict             # Loc -> Edit
-    elsewhere: dict         # Loc -> Edit, in the files outside --root: what the rename would change there
-    new_text: dict          # file -> its bytes after the edits
-    problems: list          # spans that should be edited and aren't
+    mine: Changes           # in the files the run may edit
+    elsewhere: Changes      # in the files outside --root: what the run would change there
+    new_text: dict          # file -> its bytes after the changes
+    problems: list          # places that should be edited and aren't
+    refused: list           # why the run can't do what it is asked
+    untold: list            # places found by their text alone, and what is written there
     generated: list         # uses in #insert-generated code
     outside: dict           # file outside --root -> uses left alone in it
     clashes: list
     clashes_outside: list
     warnings: list
+    why_none: dict          # a row that renames nothing -> why
     unseen: list            # old names no build bound
+    unseen_of_modules: list     # names of a new module's globals that no build bound, outside it
     texts: list             # old names in comments and strings
+    move: Move
 
 
 def kind_matches(wanted, kind):
@@ -664,20 +935,46 @@ def kind_matches(wanted, kind):
 
 
 def match_rows(rows, program, area):
-    """The declarations each row renames: id -> row."""
-    rename = {}
+    """The declarations each row renames (id -> row), and why a row renames none (row -> the reason).
+    --decls-in says whose declarations are renamed. A row for every local or parameter of a name
+    (`{u: *ui_t}`) also renames those in the files the run may edit: an app's own, when the app is given a
+    library's table."""
+    rename, why_none = {}, {}
     for row in rows:
+        found, outside, unfit = False, [], []
         for id in program.by_name.get(row.name, ()):
             decl = program.decls[id]
-            if not area.may_rename_in(id.file) or not kind_matches(row.kind, decl.kind):
-                continue
-            if row.owner:
-                if decl.owner != row.owner:
-                    continue
-            elif not decl.scope.is_global:
-                continue        # an unqualified row names global declarations only, never a local or nested one
-            rename.setdefault(id, row)
-    return rename
+            everywhere = bool(row.place) and not row.owner
+            fits = kind_matches(row.kind, decl.kind) and (not row.owner or decl.owner == row.owner) \
+                and (not row.type or row.type in decl.types)
+            if row.place == "local":
+                fits = fits and decl.is_local
+            elif row.place == "" and not row.owner:
+                fits = fits and decl.scope.is_global    # an unqualified row names globals only, never a local or nested one
+            else:
+                fits = fits and not decl.is_local
+            if not fits:
+                unfit.append(decl)
+            elif area.may_rename_in(id.file) or (everywhere and area.may_edit(id.file)):
+                found = True
+                rename.setdefault(id, row)
+            else:
+                outside.append(id)
+        if found:
+            continue
+        if outside:
+            first = min(outside)
+            where = "under --skip" if is_under(first.file, area.skip) else "outside --decls-in"
+            why_none[row] = (f"declared {where}, at {first.file}:{first.line}"
+                             + (f" and in {len(outside) - 1} more places" if len(outside) > 1 else ""))
+        elif unfit:
+            seen = sorted({f"a {decl.kind} {decl.name}" + (f" of {decl.owner}" if decl.owner else "")
+                           + (f", type {'/'.join(sorted(decl.types))}" if row.type and decl.types else "") for decl in unfit})
+            why_none[row] = "no declaration fits the row; the builds have " + "; ".join(seen[:3]) \
+                + (f" and {len(seen) - 3} more" if len(seen) > 3 else "")
+        else:
+            why_none[row] = "no build compiled a declaration of that name: misspelt, or in code no build compiles"
+    return rename, why_none
 
 
 def generated_from(source, at):
@@ -690,64 +987,80 @@ def generated_from(source, at):
     return "generated code"
 
 
-def make_edits(rename, program, area, builds, sources, tmp):
-    """One edit for each renamed declaration's name and for each identifier bound to it. Those in files the
-    run may not edit are kept apart (elsewhere): verify makes them too, in its own copy of the files."""
-    edits, elsewhere, problems, generated, outside, kept_symbols = {}, {}, [], set(), collections.Counter(), []
+def make_edits(rename, program, draft):
+    """One edit for each renamed declaration's name and for each identifier bound to it. Returns what to
+    say of the #foreign procedures among them."""
+    kept_symbols = []
 
     def rename_at(at, row, what):
-        source = sources.get(at.file)
-        mine = area.may_edit(at.file)
-        into = edits if mine else elsewhere
-        problem = ""
-        if not source or os.path.basename(at.file).startswith(".added_strings") or at.file.startswith(tmp):
-            generated.add(f"{generated_from(source, at)}: #insert-generated code uses {row.name}")
+        into = draft.spot(at, row.name, what, row)
+        if into is None:
             return
-        if any(at.line in build.shim_lines.get(at.file, ()) for build in builds):
-            problem = f"{row}: {at.file}:{at.line}: on a line a -param shim changed; not edited"
-        elif not source.has_name(at.line, at.col, row.name):
-            problem = f"{row}: {at}: {what} span doesn't hold '{row.name}': {source.line_text(at.line).strip()}"
-        elif at in into and into[at].new != row.new_name:
-            problem = f"{row}: {at}: renamed to both {into[at].new} and {row.new_name}"
-        if not mine:
-            outside[at.file] += 1       # counted and left alone, so a problem there is not one of this run
-        if not problem:
-            into[at] = Edit(row.name, row.new_name, row)
-        elif mine:
-            problems.append(problem)
+        if at in into.spans and into.spans[at].new != row.new_name:
+            if into is draft.mine:
+                draft.problems.append(f"{row}: {at}: renamed to both {into.spans[at].new} and {row.new_name}")
+        else:
+            into.spans[at] = Edit(row.name, row.new_name, row)
 
     for id, row in rename.items():
         decl = program.decls[id]
         rename_at(id, row, "declaration")
         # `name :: (...) #foreign lib;` links the C symbol `name`: keep it as `#foreign lib "name"`.
-        source = sources.get(decl.foreign.file) if decl.foreign else None
+        source = draft.sources.get(decl.foreign.file) if decl.foreign else None
         if source and not source.lines[decl.foreign.line - 1][decl.foreign.col - 1:].lstrip().startswith(b'"'):
-            keep = Edit("", f' "{row.name}"', row)
-            if area.may_edit(id.file):
-                edits[decl.foreign] = keep
+            draft.changes(id.file).spans[decl.foreign] = Edit("", f' "{row.name}"', row)
+            if draft.area.may_edit(id.file):
                 kept_symbols.append(f"{row}: #foreign at {decl.foreign.file}:{decl.foreign.line} keeps its C symbol: "
                                     f"#foreign ... \"{row.name}\"")
-            else:
-                elsewhere[decl.foreign] = keep
         for at in sorted({at for at, _ in program.uses.get(id, ())}):
             rename_at(at, row, "use")
-    return edits, elsewhere, problems, sorted(generated), dict(outside), kept_symbols
+    return kept_symbols
 
 
 class Hider(NamedTuple):
-    """What makes a bare name mean one declaration inside a block: the declaration being a local or a
-    parameter of the block, or a `using` in the block bringing it in."""
+    """What makes a bare name mean one declaration inside a block or a struct: the declaration being a local
+    or a parameter of the block or a member of the struct, or a `using` in the block bringing it in."""
     decl: Loc
     what: str           # for messages: the declaration's kind, or "using of"
     at: Loc             # the declaration, or the `using`
-    scope: Scope        # the block
-    whole: bool         # a parameter hides in the whole block; a local or a `using` only after itself
+    scope: Scope        # the block or the struct
+    whole: bool         # a parameter or a member hides in the whole of it; a local or a `using` only after itself
+    header: tuple       # of a parameter: (line, col) of its procedure's first parameter; it hides from there on
 
     def hides(self, use):
-        return self.scope.holds(use) and (self.whole or self.at.before(use))
+        if self.scope.holds(use):
+            return self.whole or self.at.before(use)
+        return bool(self.header) and self.scope.where == use.file \
+            and self.header <= (use.line, use.col) < self.scope.span[:2]
+
+    def is_declared_below(self, use):
+        """Is this a local that its own block declares after `use`? Jai refuses a name used so."""
+        return self.what == "local" and self.scope.holds(use) and not self.at.before(use) and self.at != use
 
 
-def find_clashes(rename, program, area):
+def find_hiders(program):
+    """The hiders of each declaration and of each name: (declaration id -> [Hider], name -> [Hider])."""
+    hiders_of, hiders_named = collections.defaultdict(list), collections.defaultdict(list)
+    first_parameter = {}        # a procedure's block -> where its first parameter is
+    for decl in program.decls.values():
+        if decl.kind == "param" and decl.scope.kind == "B" and decl.id.file == decl.scope.where:
+            at = (decl.id.line, decl.id.col)
+            first_parameter[decl.scope] = min(at, first_parameter.get(decl.scope, at))
+    for decl in program.decls.values():
+        if decl.scope.is_block or decl.scope.kind == "S":
+            hider = Hider(decl.id, decl.kind, decl.id, decl.scope, decl.kind == "param" or decl.scope.kind == "S",
+                          first_parameter.get(decl.scope) if decl.kind == "param" else None)
+            hiders_of[decl.id].append(hider)
+            hiders_named[decl.name].append(hider)
+    for using in program.usings:
+        if using.scope.is_block:
+            hider = Hider(using.decl, "using of", Loc(using.scope.where, using.line, using.col), using.scope, False, None)
+            hiders_of[using.decl].append(hider)
+            hiders_named[using.name].append(hider)
+    return hiders_of, hiders_named
+
+
+def find_clashes(rename, program, area, layout, move):
     """What the rename would break: (clashes, clashes in files outside --root, warnings)."""
     decls, by_name, uses = program.decls, program.by_name, program.uses
     clashes, outside, warnings = set(), set(), set()
@@ -773,9 +1086,6 @@ def find_clashes(rename, program, area):
                     warnings.add(message + " - becomes an overload")
                 else:
                     clash(message, id.file)
-            elif decl.scope.is_global and other.scope.is_global \
-                    and (area.may_edit(other.id.file) or area.may_rename_in(other.id.file)):
-                warnings.add(f"{row}: {row.new_name} is also a global of another module or the program at {where}")
     for (id, row), (id2, row2) in itertools.combinations(rename.items(), 2):
         if row2 is not row and row2.new_name == row.new_name and decls[id].scope.same(decls[id2].scope) \
                 and not both_callable(decls[id], decls[id2]):
@@ -784,110 +1094,692 @@ def find_clashes(rename, program, area):
     # A bare use that would mean another declaration: one of the renamed declaration's uses, inside a
     # block where the new name is a local, a parameter or brought in by a `using`; or a use of the new
     # name, inside the block where the renamed declaration is one of those.
-    hiders_of, hiders_named = collections.defaultdict(list), collections.defaultdict(list)
-    for decl in decls.values():
-        if decl.scope.is_block:
-            hider = Hider(decl.id, decl.kind, decl.id, decl.scope, decl.kind == "param")
-            hiders_of[decl.id].append(hider)
-            hiders_named[decl.name].append(hider)
-    for using in program.usings:
-        if using.scope.is_block:
-            hider = Hider(using.decl, "using of", Loc(using.scope.where, using.line, using.col), using.scope, False)
-            hiders_of[using.decl].append(hider)
-            hiders_named[using.name].append(hider)
+    hiders_of, hiders_named = find_hiders(program)
 
-    def bare_uses(id):
-        return [at for at, dot in uses.get(id, ()) if not dot]
+    def bare_uses(id):      # not the declaration's own name: nothing is looked up there
+        return [at for at, dot in uses.get(id, ()) if not dot and at != id]
 
+    # A name means the declaration of the innermost block, so one in a block inside the hider's is not hidden.
     for id, row in rename.items():
         for use in bare_uses(id):
             for hider in hiders_named.get(row.new_name, ()):
-                if hider.decl not in rename and hider.hides(use):
+                if hider.decl in rename or decls[id].scope.inside(hider.scope):
+                    continue
+                if hider.hides(use):
                     clash(f"{row}: the use at {use} would bind to the {hider.what} {row.new_name} at "
                           f"{hider.at.file}:{hider.at.line}", use.file)
+                elif hider.is_declared_below(use):
+                    clash(f"{row}: the use at {use} would stand above the local {row.new_name} that its block "
+                          f"declares at {hider.at.file}:{hider.at.line}", use.file)
         for hider in hiders_of.get(id, ()):
             for other in keeping(row.new_name):
+                if other.scope.inside(hider.scope):
+                    continue
                 for use in bare_uses(other.id):
                     if hider.hides(use):
                         clash(f"{row}: would capture the use at {use} of {row.new_name} declared at "
                               f"{other.id.file}:{other.id.line}", hider.at.file)
+                    elif hider.scope.holds(use) and decls[id].is_local:
+                        # Jai refuses a name that a block uses and then declares.
+                        clash(f"{row}: the use at {use} of {row.new_name} declared at {other.id.file}:{other.id.line} "
+                              f"would stand above a {row.new_name} of its own block", hider.at.file)
+
+    # Two globals of one name must not be in scope together, unless both are procedures: Jai calls it a
+    # redeclaration even where nothing uses the name. A program or a module has in scope its own globals and
+    # those of every module it imports without a name.
+    module_at, entries = layout.module_at, program.entries
+
+    def modules_of(file):
+        """The modules a file is in once the run is done, as the import strings that name them."""
+        new_module = module_at.get(file)
+        return {new_module.import_string} if new_module else {program.module_names[entry] for entry in entries.get(file, ())}
+
+    scopes = [(entry, files - module_at.keys(), move.plain_in.get(entry, set())) for entry, files in layout.files_of.items()]
+    scopes += [(new_module.entry, set(new_module.files), move.plain_in_new.get(new_module.entry, set()))
+               for new_module in set(module_at.values())]
+    scopes = sorted((entry, files, plain | {line.module for line in program.imports if not line.named and line.at.file in files})
+                    for entry, files, plain in scopes)
+
+    def at(id):
+        return f"the {decls[id].kind} at {id.file}:{id.line}"
+
+    overloads = collections.defaultdict(list)       # row -> the other procedures its new name would stand beside
+    for name in sorted({row.new_name for id, row in rename.items() if decls[id].scope.is_global}):
+        same_name = [id for id in by_name.get(name, ()) if id not in rename and decls[id].scope.is_global] \
+            + [id for id, row in rename.items() if row.new_name == name and decls[id].scope.is_global]
+        for id, other in itertools.combinations(sorted(same_name), 2):
+            if (id not in rename and other not in rename) or decls[id].scope.same(decls[other].scope):
+                continue
+            both = [entry for entry, files, plain in scopes
+                    if all(one.file in files or modules_of(one.file) & plain for one in (id, other))]
+            row = rename.get(id) or rename[other]
+            if not both:
+                continue
+            if both_callable(decls[id], decls[other]):
+                if any(area.may_edit(entry) for entry in both):
+                    overloads[row].append(other if id in rename else id)
+                continue
+            more = f" and {len(both) - 1} more" if len(both) > 1 else ""
+            clash(f"{row}: {name} would be declared twice in {both[0]}{more}: {at(id)} and {at(other)} are both "
+                  f"in scope there without a module's name", next((entry for entry in both if area.may_edit(entry)), both[0]))
+    for row, others in overloads.items():
+        warnings.add(f"{row}: {row.new_name} would be an overload beside {some(len(others), 'other procedure')} of that "
+                     f"name, first {at(min(others))}: fine, unless both take the same arguments")
+
+    # One name in the text that stands for several declarations: a macro's backticked name, which each
+    # caller gives its own meaning. Renamed for one of them, it is lost to the others.
+    renamed_at = {use: id for id in rename for use, _ in uses.get(id, ())}
+    for other, bound in uses.items():
+        if rename.get(other) and all(rename[other].new_name == rename[renamed_at[use]].new_name
+                                     for use, _ in bound if use in renamed_at):
+            continue
+        for use in sorted(use for use, _ in bound if use in renamed_at):
+            row = rename[renamed_at[use]]
+            clash(f"{row}: the name at {use} is one text for several declarations (a macro's backticked name is "
+                  f"looked up in each caller): it would become {row.new_name}, and it is also the {decls[other].kind} "
+                  f"{decls[other].name} at {other.file}:{other.line}, which keeps its name", use.file)
     return sorted(clashes), sorted(outside), sorted(warnings)
 
 
-def apply_edits(edits, sources):
-    """file -> its bytes with the edits made."""
-    by_file = collections.defaultdict(list)
-    for at, edit in edits.items():
-        by_file[at.file].append((at.line, at.col, edit.old, edit.new))
-    new_text = {}
-    for file, spans in by_file.items():
+def apply_changes(changes, sources):
+    """file -> its bytes with the changes made."""
+    spans, line_numbers = collections.defaultdict(list), collections.defaultdict(set)
+    for at, edit in changes.spans.items():
+        spans[at.file].append((at.line, at.col, edit))
+    for file, line in list(changes.added) + list(changes.removed):
+        line_numbers[file].add(line)
+    new_text = {file: text.encode() for file, text in changes.created.items()}
+    for file in spans.keys() | line_numbers.keys():
         source = sources.get(file)
         data = bytearray(source.data)
-        for line, col, old, new in sorted(spans, reverse=True):
+        for line, col, edit in sorted(spans[file], key=lambda span: span[:2], reverse=True):
             start = source.offset(line, col)
-            data[start:start + len(old.encode())] = new.encode()
+            data[start:start + len(edit.old.encode())] = (edit.prefix + edit.new).encode()
+        if file in line_numbers:
+            lines = bytes(data).split(b"\n")
+            for line in sorted(line_numbers[file], reverse=True):
+                lines[line:line] = [text.encode() for text in changes.added.get((file, line), ())]
+                if (file, line) in changes.removed:
+                    del lines[line - 1]
+            data = b"\n".join(lines)
         new_text[file] = bytes(data)
     return new_text
 
 
-def find_leftovers(rows, program, area, sources):
-    """What a human must look at in the files under --root: old names no build bound (unseen), and old
-    names in comments and strings (texts)."""
+def find_leftovers(rows, program, area, sources, layout):
+    """What a human must look at in the files under --root: old names no build bound (unseen), the names
+    of a new module's globals that no build bound outside it (unseen_of_modules), and old names in comments
+    and strings (texts)."""
     known = set(program.decls)      # every identifier some build declared or bound, for any of the table's names
     for bound in program.uses.values():
         known.update(at for at, _ in bound)
     rows_named = collections.defaultdict(list)
     for row in rows:
         rows_named[row.name].append(row)
-    # A global name anywhere in a comment or string; a member or parameter name (often an everyday word) in a
-    # comment only as `.name` or `name` in backticks, in a string anywhere.
+    # A global name anywhere in a comment or string; a member, parameter or local name (often an everyday
+    # word) in a comment only as `.name` or `name` in backticks, in a string anywhere.
     patterns = {}
     for name, named in rows_named.items():
         escaped = re.escape(name.encode())
         as_member = re.compile(rb"(\.|`)" + escaped + rb"\b|\b" + escaped + rb"`")
-        in_comment = as_member if all(row.owner for row in named) else word_pattern(name)
+        in_comment = as_member if all(row.owner or row.place for row in named) else word_pattern(name)
         patterns[name.encode()] = {"string": word_pattern(name), "comment": in_comment}
 
     files = set()
     for root in area.roots:
         files.update(real(p) for p in glob.glob(os.path.join(root, "**", "*.jai"), recursive=True))
-    unseen, texts = [], set()
+    # A row for every local of a name can't tell which of the unbound ones it would have meant: they are counted.
+    every = {name for name, named in rows_named.items() if all(row.place and not row.owner for row in named)}
+    counted = collections.defaultdict(list)
+    holders = collections.defaultdict(set)      # the name of a new module's global -> the new modules that have one
+    for id, decl in program.decls.items():
+        if decl.scope.is_global and id.file in layout.module_at:
+            holders[decl.name].add(layout.module_at[id.file])
+    import_names = {line.named.encode() for line in program.imports if line.named}
+    unseen, unseen_of_modules, texts = [], [], set()
     for file in sorted(f for f in files if area.may_edit(f)):
         source = sources.get(file)
         for line, col, name in source.tokens.idents:
-            if name in rows_named and Loc(file, line, col) not in known:
+            if (name not in rows_named and name not in holders) or Loc(file, line, col) in known:
+                continue
+            before = AFTER_A_NAME.search(source.lines[line - 1][:col - 1])
+            if name in every:
+                counted[name].append(file)
+            elif name in rows_named:        # a place is listed once: under its row, if it has one
                 unseen.append(f"{file}:{line}:{col}: {name}: {source.line_text(line).strip()}")
+            elif holders[name] - {layout.module_at.get(file)} and (not before.group(2) or before.group(1) in import_names):
+                unseen_of_modules.append(f"{file}:{line}:{col}: {name}: {source.line_text(line).strip()}")
         for line, kind, chunk in source.tokens.texts:
             for word in set(IDENT.findall(chunk)) & patterns.keys():
                 if patterns[word][kind].search(chunk):
                     whole_line = source.line_text(line)
                     in_what = "assert" if kind == "string" and re.search(r"\bassert\b", whole_line) else kind
                     texts.add(f"{file}:{line}: {word.decode()} in a {in_what}: {whole_line.strip()}")
-    return unseen, sorted(texts)
+    unseen += [f"{name}: {some(len(found), 'place')} in {some(len(set(found)), 'file')}" for name, found in sorted(counted.items())]
+    return unseen, unseen_of_modules, sorted(texts)
 
 
-def make_plan(rows, results, area, sources, tmp):
+IMPORT_STATEMENT = re.compile(rb"#import\b[^;]*;")
+IMPORT_WITH_PARAMETERS = re.compile(rb'#import\b[^";]*"[^"]*"\s*\(')
+LOAD_STATEMENT = re.compile(rb'#load\s+"([^"]+)"\s*;')
+ALONE_ON_LINE = re.compile(rb'\s*(?:#if\b.*?\s|\w+\s*::\s*)?#(?:load|import)\b[^;]*;\s*(?://.*)?')
+SCOPE_DIRECTIVE = re.compile(rb"#scope_(file|module|export)\b")
+AFTER_A_NAME = re.compile(rb"(" + IDENT_RE.encode() + rb")?\s*(\.)?\s*$")     # what a name follows: (a name, a dot)
+FILE_LEVEL_IF = re.compile(rb"(?:\}\s*else\s+)?#if\b")     # at the start of a line: no procedure's body is unindented
+CONDITION_OPERAND = re.compile(rb"\s*[!(]*[\w.]+\)*")
+CONDITION_OPERATOR = re.compile(rb"\s*(?:==|!=|&&|\|\||<=|>=|<|>)")
+
+
+def file_level_condition(text):
+    """The columns (first, one past the last) of the condition of an #if that starts the line, or (0, 0).
+    The condition is names and values with an operator between each two; what follows it is the #if's body."""
+    found = FILE_LEVEL_IF.match(text)
+    if not found:
+        return 0, 0
+    end = at = found.end()
+    while True:
+        operand = CONDITION_OPERAND.match(text, at)
+        if not operand:
+            break
+        end = operand.end()
+        operator = CONDITION_OPERATOR.match(text, end)
+        if not operator:
+            break
+        at = operator.end()
+    return found.end() + 1, end + 1
+
+
+def condition_of(source, line, col):
+    """The #if that a #load or an #import at line:col stands under: (its condition, or "" under none; why
+    the tool can't copy the directive with a condition, or "" if it can)."""
+    text = source.lines[line - 1]
+    before = text[:col - 1].strip()
+    on_line = re.fullmatch(rb"#if\s+(.+?)\s*\{?", before)
+    if b"else" in IDENT.findall(before):
+        return "", "it stands in an `else` branch"
+    if before and not on_line and not re.fullmatch(rb"\w+\s*::", before):
+        return "", "it shares its line with other code"
+    condition = on_line.group(1).decode() if on_line else ""
+    indent = len(text) - len(text.lstrip())
+    header = next((above for above in reversed(source.lines[:line - 1])
+                   if above.strip() and len(above) - len(above.lstrip()) < indent), b"")
+    if not indent:
+        return condition, ""
+    if b"else" in IDENT.findall(header):
+        return "", "it stands in an `else` branch"
+    block = re.fullmatch(rb"#if\s+(.+?)\s*\{\s*(?://.*)?", header)
+    if header.startswith(b"#if") and block and not condition:
+        return block.group(1).decode(), ""
+    if header.lstrip().startswith(b"#if"):
+        return "", "it stands under more than one #if"
+    return "", "it stands inside a block that is not an #if"
+
+
+def under_condition(condition, statement):
+    return f"#if {condition}  {statement}" if condition else statement
+
+
+def import_anchor(source, imports, preferred):
+    """The line of a file to put a new import after, and the scope there ("export" or "module"): the import
+    of one of the `preferred` modules, else the last import, among those alone on an unindented line outside
+    #scope_file; with none, the comment at the top. `imports` is line -> the module imported there."""
+    scope, alone, scope_at = "export", {}, {}
+    for number, text in enumerate(source.lines, 1):
+        directive = SCOPE_DIRECTIVE.match(text)
+        if directive:
+            scope = directive.group(1).decode()
+        elif number in imports and scope != "file" and not text[:1].isspace() and ALONE_ON_LINE.fullmatch(text):
+            alone[number], scope_at[number] = imports[number], scope
+    for number in sorted(alone):
+        if alone[number] in preferred:
+            return number, scope_at[number]
+    if alone:
+        return max(alone), scope_at[max(alone)]
+    top = 0
+    while top < len(source.lines) and source.lines[top].startswith(b"//"):
+        top += 1
+    return top, "export"
+
+
+def kept_inside(named_imports, scope="export"):
+    """Imports with a name, as lines for a module's first file. A module hands on the names it declares for
+    export to whoever imports it without a name, where two modules' names for a third would then clash."""
+    if not named_imports or scope == "module":
+        return named_imports
+    return ["#scope_module"] + named_imports + ["#scope_export"]
+
+
+class Layout(NamedTuple):
+    """Where --module puts the files the builds load."""
+    module_at: dict     # file -> the new module it is in
+    files_of: dict      # a program's or module's first file -> its files
+    alone: dict         # a new module's file that some build has as a module of its own -> the files of those builds
+    both: dict          # ... -> those of them that another build has beside it in the new module's parent
+
+
+def place_new_modules(new_modules, program, results, draft):
+    """Finds each new module's files and the modules they are part of today (its parents), and refuses what
+    can't be made."""
+    entries, area = program.entries, draft.area
+    module_at, files_of = {}, collections.defaultdict(set)
+    for file, of in entries.items():
+        for entry in of:
+            files_of[entry].add(file)
+    for new_module in new_modules:
+        for file, of in entries.items():
+            # A file of the folder may also be a module or a program of its own, where another build starts from it.
+            parents = {entry for entry in of if not is_under(entry, [new_module.folder])}
+            if parents and is_under(file, [new_module.folder]):
+                module_at[file] = new_module
+                new_module.parents |= parents
+        new_module.files = sorted(file for file, at in module_at.items() if at is new_module)
+        if not new_module.files:
+            draft.refused.append(f"{new_module}: no build loads a file of {new_module.folder}")
+        for parent in sorted(new_module.parents):
+            if program.module_names[parent] != "MAIN" and area.may_edit(parent) != area.may_edit(new_module.entry):
+                draft.refused.append(f"{new_module}: {new_module.folder} and {parent}, which loads it today, must both "
+                                     f"be the run's to edit, or neither: look at --root and --skip")
+        for result in results:
+            if result.ok and any(file in result.modules for file in new_module.files):
+                dirs = (os.path.join(d, new_module.import_string) for d in result.build.import_dirs())
+                first = next((d for d in dirs if os.path.isdir(d)), None)
+                if not first or real(first) != new_module.folder:
+                    draft.refused.append(f'{new_module}: in the build "{result.build.label}", #import '
+                                         f'"{new_module.import_string}" would not find {new_module.folder}')
+
+    # A file of a new module that some build has as a module of its own stays one: who reaches it so is left alone.
+    alone, both = collections.defaultdict(set), collections.defaultdict(set)
+    for result in results:
+        for file, new_module in module_at.items():
+            entry = result.modules.get(file, ("", ""))[1]
+            if entry and is_under(entry, [new_module.folder]):
+                alone[file].update(result.modules)
+    for result in results:
+        for file in alone:
+            entry = result.modules.get(file, ("", ""))[1]
+            if entry and not is_under(entry, [module_at[file].folder]):
+                both[file].update(alone[file] & result.modules.keys())
+    return Layout(module_at, dict(files_of), alone, both)
+
+
+def add_untold_uses(program, layout, sources):
+    """Two kinds of name leave no trace in what the compiler hands over. They are found by their text and
+    added to the program's uses: a name in the condition of an #if at file level, where no local is in scope,
+    so it is a global; and, beside a new module, a constant in arithmetic the compiler worked out
+    (`10 + STEP`), plain or after the name of an import."""
+    entries, decls, module_at = program.entries, program.decls, layout.module_at
+    bound = {at for uses in program.uses.values() for at, _ in uses}
+    parents = {parent for new_module in set(module_at.values()) for parent in new_module.parents}
+    beside = set(module_at) | {file for parent in parents for file in layout.files_of.get(parent, ())}
+    parent_names = {program.module_names[parent] for parent in parents}
+    parent_imports = {line for line in program.imports if line.named and line.module in parent_names}
+    import_names = {line.named.encode() for line in parent_imports}
+    importers = {file for line in parent_imports for entry in entries.get(line.at.file, ())
+                 for file in layout.files_of.get(entry, ())}
+    wanted = {name.encode() for name, ids in program.by_name.items() if any(decls[id].scope.is_global for id in ids)}
+    for file in sorted(entries):
+        source = sources.get(file)
+        if not source:
+            continue
+        everywhere = file in beside or file in importers
+        if not everywhere and not any(FILE_LEVEL_IF.match(text) and wanted & set(IDENT.findall(text))
+                                      for text in source.lines):
+            continue
+        for line, col, name in source.tokens.idents:
+            at, text = Loc(file, line, col), source.lines[line - 1]
+            first, end = file_level_condition(text)
+            in_condition = first <= col < end
+            named = [id for id in program.by_name.get(name, ()) if decls[id].scope.is_global]
+            if not named or at in bound or at in decls or not (everywhere or in_condition):
+                continue
+            before = AFTER_A_NAME.search(text[:col - 1])
+            if before.group(2):
+                constants = [id for id in named if id.file in module_at and decls[id].kind == "const"]
+                if constants and before.group(1) in import_names:
+                    program.qualified.add(at)
+                    program.uses.setdefault(constants[0], set()).add((at, True))
+                    program.untold.add(at)
+                continue
+            near = [id for id in named if entries.get(id.file, set()) & entries[file]
+                    and (in_condition or (decls[id].kind == "const" and file in beside))]
+            own = [id for id in near if module_at.get(id.file) is module_at.get(file)]
+            found = own or near or (named if in_condition and len(named) == 1 else [])
+            if found:
+                program.uses.setdefault(found[0], set()).add((at, False))
+                program.untold.add(at)
+
+
+def make_modules(new_modules, layout, program, rename, draft):
+    """Plans --module: each new module's own module.jai, the #load lines that leave the modules its files are part
+    of today, the new module's name before every use of its globals outside it, and the imports all of that takes.
+    Adds the changes to `draft` and gives each new module's globals the new module as their scope."""
+    sources, entries = draft.sources, program.entries
+    new_module_at, files_of, alone, both = layout
+    warnings, clashes, clashes_outside, replaced, named_uses = [], [], [], set(), []
+
+    def clash(message, file):       # as in find_clashes: one in a file the run leaves alone can't break anything
+        (clashes if draft.area.may_edit(file) else clashes_outside).append(message)
+
+    named_in = collections.defaultdict(set)     # a program's first file -> the new modules it is to import by name
+    plain_in = collections.defaultdict(set)     # ... and the new modules it is to import without one
+    needs = collections.defaultdict(dict)       # new module -> what its files name of other modules: name -> import string
+    plain_new_modules = collections.defaultdict(set)    # new module -> the new modules it needs without a name
+    plain_parents = collections.defaultdict(set)        # ... and the import strings of its parents that it needs so
+    outside = collections.defaultdict(list)     # (new module, declaration id, its parent's name) -> where it uses it
+    rewritten = collections.Counter()           # new module -> its uses outside it that get its name
+    with_operators = set()                      # the new modules that declare an operator
+    parent_names = {program.module_names[parent] for new_module in new_modules for parent in new_module.parents}
+    unloaded = {real(p) for new_module in new_modules
+                for p in glob.glob(os.path.join(new_module.folder, "**", "*.jai"), recursive=True)} - entries.keys()
+    warnings.extend(f"no build loads {file}: the tool knows nothing of it"
+                    for file in sorted(unloaded) if draft.area.may_edit(file))
+
+    def name_use(at, dot, id):
+        """Makes the use at `at` of the global `id` right for after the move: it gets the name of the module the
+        global is then in, if that is not the module `at` is in."""
+        written_in = draft.file_written_in(at)      # the #insert's file, for a use in generated code
+        decl, holder, user = program.decls[id], new_module_at.get(id.file), new_module_at.get(written_in)
+        source = sources.get(at.file)
+        backticked = bool(source) and source.lines[at.line - 1][at.col - 2:at.col - 1] == b"`"
+        if user is holder:
+            if holder and backticked and draft.area.may_edit(at.file):
+                warnings.append(f"{at}: `{decl.name} stands in a macro and is looked up where the macro is called; "
+                                f"outside {holder} that name is no longer in scope")
+            return
+        if at.file in alone.get(id.file, ()):
+            if at.file in both[id.file]:
+                draft.problems.append(f"{holder}: {at}: {decl.name} is reached here both in {id.file} as a module of "
+                                      f"its own and as part of the new module; not edited")
+            return
+        users = entries.get(written_in, set())
+        if holder:
+            qualifier, import_string, row = holder.name, holder.import_string, holder
+        else:
+            shared = entries.get(id.file, set()) & user.parents
+            if not shared:
+                return          # a global of some other module: an import brings it in, as before
+            import_string, row = program.module_names[min(shared)], user
+            qualifier = os.path.basename(import_string)
+            if import_string == "MAIN":
+                outside[(user, id, min(shared))].append(at)
+                return
+        if written_in != at.file:
+            draft.spot(at, decl.name, "use", row)       # noted: the code that writes the text must give the name
+            return
+        if source and decl.name == "for_expansion" and not source.has_name(at.line, at.col, decl.name):
+            if user and holder:
+                plain_new_modules[user].add(holder)
+            elif user:
+                plain_parents[user].add(import_string)
+            for entry in () if user else users:
+                plain_in[entry].add(holder)
+            if draft.changes(at.file) is draft.mine:
+                warnings.append(f'{at}: this `for` runs the for_expansion of {holder or import_string}, which must be in '
+                                f'scope without a name: "{import_string}" is imported that way too, where this file '
+                                f"is compiled")
+            return
+        if holder and not user and not dot and not users & holder.parents:
+            for entry in users:     # reached through an import without a name: the new module's is one more
+                plain_in[entry].add(holder)
+            return
+        into = draft.spot(at, decl.name, "use", row)
+        if into is None:
+            return
+        if dot:
+            before = re.search(rb"(" + IDENT_RE.encode() + rb")\s*\.\s*$", source.lines[at.line - 1][:at.col - 1])
+            if not before or at not in program.qualified:
+                if into is draft.mine:
+                    draft.problems.append(f"{row}: {at}: {decl.name} is reached through a dot, but not after the name of "
+                                          f"an import on its line; not edited: {source.line_text(at.line).strip()}")
+                return
+            if before.group(1).decode() != qualifier:
+                where = Loc(at.file, at.line, before.start(1) + 1)
+                into.spans[where] = Edit(before.group(1).decode(), qualifier, row)
+                replaced.add(where)
+        else:
+            edit = into.spans.get(at, Edit(decl.name, decl.name, row))
+            into.spans[at] = edit._replace(prefix=qualifier + ".")
+        named_uses.append((at, qualifier, row))
+        if user:
+            needs[user][qualifier] = import_string
+            if not holder:
+                outside[(user, id, min(shared))].append(at)
+        for entry in () if user else users:
+            named_in[entry].add(holder)
+        if holder:
+            rewritten[holder] += 1
+        if backticked:
+            clash(f"{row}: `{decl.name} at {at} stands in a macro and is looked up where the macro is called: as "
+                  f"`{qualifier}.{decl.name} it works only in a caller that has the name {qualifier}", at.file)
+        if at in program.untold and into is draft.mine:
+            draft.untold[at] = f"{qualifier}.{rename[id].new_name if id in rename else decl.name}"
+
+    for id, decl in list(program.decls.items()):
+        if not decl.scope.is_global:
+            continue
+        holder = new_module_at.get(id.file)
+        if holder:
+            program.decls[id] = decl._replace(scope=Scope("M", "FILE:" + holder.entry, ()))
+            if not re.fullmatch(IDENT_RE, decl.name):
+                with_operators.add(holder)
+                if draft.area.may_edit(id.file):
+                    warnings.append(f"{holder}: operator {decl.name} at {id.file}:{id.line} is found only through an import "
+                                    f"without a name, and the tool can't see where it is used: whatever imports "
+                                    f'the module it leaves that way imports "{holder.import_string}" so too')
+        elif not re.fullmatch(IDENT_RE, decl.name):
+            for new_module in new_modules:      # an operator the new module leaves behind: its files may use it
+                for shared in entries.get(id.file, set()) & new_module.parents:
+                    if program.module_names[shared] != "MAIN":
+                        plain_parents[new_module].add(program.module_names[shared])
+        for at, dot in sorted(program.uses.get(id, ())):
+            name_use(at, dot, id)
+
+    def has_import(entry, new_module, named):
+        return any(line.at.file == entry and line.module == new_module.import_string and bool(line.named) == named
+                   for line in program.imports)
+
+    # A new module's name must mean the new module wherever it is written.
+    _, hiders_named = find_hiders(program)
+    hidden = collections.defaultdict(list)
+    for at, qualifier, row in named_uses:
+        for hider in hiders_named.get(qualifier, ()):
+            if hider.decl not in rename and (hider.hides(at) or hider.is_declared_below(at)):
+                hidden[(row, qualifier, hider)].append(at)
+    for (row, qualifier, hider), places in hidden.items():
+        clash(f"{row}: the {hider.what} {program.decls[hider.decl].name} at {hider.at.file}:{hider.at.line} "
+              f"would hide the module name {qualifier} in {some(len(places), 'place')}, first {min(places)}", hider.at.file)
+    for entry, named in named_in.items():
+        for new_module in named:
+            for id in () if has_import(entry, new_module, True) else program.by_name.get(new_module.name, ()):
+                decl = program.decls[id]
+                if not decl.scope.is_global:
+                    continue
+                if entry in entries.get(id.file, ()):
+                    clash(f"{new_module}: {new_module.name} is already declared at {id.file}:{id.line} "
+                          f"({decl.kind}), where {entry} would import the new module by that name", entry)
+                    continue
+                # A global of another module, used here without that module's name: the import's name would win.
+                taken = sorted(at for at, dot in program.uses.get(id, ()) if not dot and at.file in files_of[entry])
+                if taken:
+                    clash(f"{new_module}: {new_module.name} is the {decl.kind} declared at {id.file}:{id.line} in "
+                          f"{some(len(taken), 'place')}, first {taken[0]}; there it would mean the new module, which "
+                          f"{entry} would import by that name", entry)
+
+    def statement(line):
+        """An import the builds compiled, as text to write in another file, and a warning if it may be wrong there."""
+        source = sources.get(line.at.file)
+        found = IMPORT_STATEMENT.match(source.lines[line.at.line - 1], line.at.col - 1)
+        text = found.group().decode() if found else f'#import "{line.module}";'
+        condition, why_not = condition_of(source, line.at.line, line.at.col)
+        if why_not:
+            return text, f"the #import at {line.at.file}:{line.at.line} is copied without a condition: {why_not}"
+        return under_condition(condition, text), ""
+
+    def missing_imports(files, donors, who):
+        """The imports without a name that `files` use and none of them has: the text of each, copied from `donors`."""
+        used = set().union(*(program.plain.get(file, ()) for file in files))
+        own = {line.module for line in program.imports if not line.named and line.at.file in files}
+        given = sorted((line for line in program.imports if not line.named and line.at.file in donors),
+                       key=lambda line: (line.at.file not in entries.get(line.at.file, ()), line.at))
+        wanted = used - own - {new_module.import_string for new_module in new_modules}
+        in_their_order = [line.module for line in given if line.module in wanted]
+        texts = []
+        for module in list(dict.fromkeys(in_their_order)) + sorted(wanted - set(in_their_order)):
+            line = next((line for line in given if line.module == module), None)
+            text, warning = statement(line) if line else (f'#import "{module}";', f"no file beside them imports {module} without a name")
+            if warning:
+                warnings.append(f"{who}: {warning}")
+            if text not in texts:
+                texts.append(text)
+        return texts
+
+    all_new_module_files = set(new_module_at)
+    added = collections.defaultdict(list)       # a program's first file -> the import lines it gets
+    for new_module in new_modules:
+        beside = set().union(*(files_of[parent] for parent in new_module.parents)) - set(new_module.files)
+        loads, loads_in = [], collections.defaultdict(set)
+        for file in sorted(beside, key=lambda file: (file not in new_module.parents, file)):
+            source = sources.get(file)
+            for number, text in enumerate(source.lines if source else (), 1):
+                for found in LOAD_STATEMENT.finditer(text):
+                    target = real(os.path.join(os.path.dirname(file), found.group(1).decode()))
+                    if b"//" in text[:found.start()] or not is_under(target, [new_module.folder]):
+                        continue
+                    condition, why_not = condition_of(source, number, found.start() + 1)
+                    if not why_not and not ALONE_ON_LINE.fullmatch(text):
+                        why_not = "it shares its line with other code"
+                    if why_not:
+                        draft.refused.append(f"{new_module}: the tool can't move the #load at {file}:{number}: {why_not}. "
+                                             f"Give it a line of its own, under one #if at most")
+                        continue
+                    draft.changes(file).removed.add((file, number))
+                    load = under_condition(condition, f'#load "{os.path.relpath(target, new_module.folder)}";')
+                    loads += [load] * (load not in loads)
+                    for parent in entries[file] & new_module.parents:
+                        loads_in[parent].add(load)
+        for parent in sorted(new_module.parents):
+            if loads_in[parent] != set(loads):
+                warnings.append(f"{new_module}: {parent} loads only part of what the new module's module.jai loads: "
+                                + (", ".join(sorted(loads_in[parent])) or "nothing with a #load of its own"))
+        imports = missing_imports(set(new_module.files), beside, new_module)
+        plain_new_modules[new_module] |= {other for other in with_operators if other is not new_module and other.parents & new_module.parents}
+        imports += [f'#import "{other.import_string}";' for other in new_modules if other in plain_new_modules[new_module]]
+        imports += [f'#import "{string}";' for string in sorted(plain_parents[new_module])]
+        imports += kept_inside([f'{name} :: #import "{string}";'
+                                for name, string in sorted(needs[new_module].items(), key=lambda need: need[1])])
+        text = "\n".join(imports + [""] * bool(imports and loads) + loads) + "\n"
+        draft.changes(new_module.entry).created[new_module.entry] = text
+    for parent in sorted({parent for new_module in new_modules for parent in new_module.parents}):
+        rest = files_of[parent] - all_new_module_files
+        leaving = {file for file in files_of[parent] & all_new_module_files}
+        added[parent] += missing_imports(rest, leaving, parent)
+    for new_module in with_operators:
+        was_in = {program.module_names[parent] for parent in new_module.parents}
+        for entry in new_module.parents | {entry for line in program.imports if not line.named and line.module in was_in
+                                   for entry in entries.get(line.at.file, ())}:
+            if entry not in new_module_at:
+                plain_in[entry].add(new_module)
+    named = collections.defaultdict(list)
+    for new_module in new_modules:
+        for entry in sorted(named_in.keys() | plain_in.keys()):
+            if new_module in named_in[entry] and not has_import(entry, new_module, True):
+                named[entry].append(f'{new_module.name} :: #import "{new_module.import_string}";')
+            if new_module in plain_in[entry] and not has_import(entry, new_module, False):
+                added[entry].append(f'#import "{new_module.import_string}";')
+    for entry in sorted(added.keys() | named.keys()):
+        source = sources.get(entry)
+        if source and (added[entry] or named[entry]):
+            imports = {line.at.line: line.module for line in program.imports if line.at.file == entry}
+            line, scope = import_anchor(source, imports, parent_names)
+            is_module = program.module_names.get(entry, "MAIN") != "MAIN"
+            draft.changes(entry).added[(entry, line)] += added[entry] + (kept_inside(named[entry], scope) if is_module
+                                                                         else named[entry])
+
+    # A new module that names something of the module it leaves must import that module, and can't give it
+    # parameters. A program that does give them would then run on two of that module, each with its own globals.
+    def gives_parameters(line):
+        source = sources.get(line.at.file)
+        return bool(source) and line.at.line <= len(source.lines) \
+            and bool(IMPORT_WITH_PARAMETERS.match(source.lines[line.at.line - 1], line.at.col - 1))
+
+    names_outside = []
+    for new_module in new_modules:
+        mine = sorted((item for item in outside.items() if item[0][0] is new_module), key=lambda item: item[0][1:][::-1])
+        used = {parent for (_, _, parent), _ in mine} | {parent for parent in new_module.parents
+                                                         if program.module_names[parent] in plain_parents[new_module]}
+        refusals = len(draft.refused)
+        for parent in sorted(used):
+            name, source = program.module_names[parent], sources.get(parent)
+            if name == "MAIN":
+                draft.refused.append(f"{new_module} can't be made: its files use names of the program {parent}, and a "
+                                     f"module can't import a program. The names are listed below")
+            elif source and any(b"#module_parameters" in text.split(b"//")[0] for text in source.lines):
+                given = sorted(line.at for line in program.imports if line.module == name and gives_parameters(line))
+                if given:
+                    draft.refused.append(
+                        f"{new_module} can't be made: its files use names of {name}, so it would import {name} without "
+                        f"parameters, and {given[0].file}:{given[0].line} imports {name} with parameters: that program "
+                        f"would get two {name}s, each with its own globals. The names are listed below; move them first")
+                elif draft.changes(new_module.entry) is draft.mine:
+                    warnings.append(f"{new_module} imports {name} without parameters, and {name} has module parameters: "
+                                    f"a program that gives {name} parameters would get two {name}s")
+        if len(draft.refused) == refusals and draft.changes(new_module.entry) is not draft.mine:
+            continue        # the new module is not this run's to change: its own run lists them
+        for (_, id, parent), places in mine:
+            decl, first, source = program.decls[id], min(places), sources.get(id.file)
+            is_parameter = source is not None and b"#module_parameters" in source.lines[id.line - 1]
+            names_outside.append(f"{new_module.name} uses {decl.name} ({'module parameter' if is_parameter else decl.kind}, "
+                                 f"{id.file}:{id.line}) in {some(len(places), 'place')}, first {first.file}:{first.line}")
+    summary = []
+    for new_module in new_modules:
+        declared = sum(1 for id, decl in program.decls.items() if decl.scope.is_global and new_module_at.get(id.file) is new_module)
+        importers = sum(1 for entry in named_in.keys() | plain_in.keys() if new_module in named_in[entry] | plain_in[entry])
+        summary.append(f'{new_module.name} = "{new_module.import_string}" ({new_module.folder}): '
+                       f"{some(len(new_module.files), 'file')}, {some(declared, 'global')}; `{new_module.name}.` goes before "
+                       f"{some(rewritten[new_module], 'use')} outside it; imported from "
+                       + ("1 program or module" if importers == 1 else f"{importers} programs and modules"))
+    plain_in_new = {new_module.entry: {module for file in new_module.files for module in program.plain.get(file, ())}
+                    | {other.import_string for other in plain_new_modules[new_module]} | plain_parents[new_module]
+                    for new_module in new_modules}
+    return Move(summary, names_outside, replaced,
+                {entry: {new_module.import_string for new_module in plain} for entry, plain in plain_in.items()},
+                plain_in_new, sorted(set(clashes)), sorted(set(clashes_outside)), warnings)
+
+
+def make_plan(rows, new_modules, results, area, sources, tmp):
     builds = [result.build for result in results]
     program = merge(results)
-    rename = match_rows(rows, program, area)
-    edits, elsewhere, problems, generated, outside, kept_symbols = make_edits(rename, program, area, builds, sources, tmp)
-    clashes, clashes_outside, warnings = find_clashes(rename, program, area)
-    unseen, texts = find_leftovers(rows, program, area, sources)
-    return Plan(program, rename, edits, elsewhere, apply_edits(edits, sources), problems, generated, outside,
-                clashes, clashes_outside, warnings + kept_symbols, unseen, texts)
+    rename, why_none = match_rows(rows, program, area)
+    draft = Draft(area, builds, sources, tmp)
+    layout = place_new_modules(new_modules, program, results, draft)
+    add_untold_uses(program, layout, sources)
+    kept_symbols = make_edits(rename, program, draft)
+    move = Move([], [], set(), {}, {}, [], [], [])
+    if new_modules and not draft.refused:
+        move = make_modules(new_modules, layout, program, rename, draft)
+    clashes, clashes_outside, warnings = find_clashes(rename, program, area, layout, move)
+    unseen, unseen_of_modules, texts = find_leftovers(rows, program, area, sources, layout)
+    for at in program.untold:
+        if at in draft.mine.spans:
+            draft.untold.setdefault(at, draft.mine.spans[at].new)
+    untold = [f"{at}: {text}" for at, text in sorted(draft.untold.items())]
+    return Plan(program, rename, draft.mine, draft.elsewhere, apply_changes(draft.mine, sources), draft.problems,
+                list(dict.fromkeys(draft.refused)), untold, sorted(draft.generated), dict(draft.outside), clashes + move.clashes,
+                clashes_outside + move.clashes_outside, warnings + kept_symbols + move.warnings, why_none, unseen,
+                unseen_of_modules, texts, move)
 
 
 # ---------------------------------------------------------------- verify
 
 class Check(NamedTuple):
-    """Whether the renamed program still compiles and means the same."""
+    """Whether the changed program still compiles and means the same."""
     ran: bool
     verdict: str        # one line for the report
     failures: list      # if it ran: what is wrong; none if nothing is
 
 
 def make_mirror(mirror, files, new_text):
-    """Makes, at `mirror`, a file tree that looks like the real one with the rename made: a path P is there
+    """Makes, at `mirror`, a file tree that looks like the real one with the changes made: a path P is there
     as mirror + P. `files` are the files the builds load. Each folder one of them is in is a folder of the
     mirror itself, and so are the folders above it, so that a `..` in a #load stays inside the mirror. In
     those folders the files of new_text (real path -> bytes) are written out new, and everything else is a
@@ -898,6 +1790,10 @@ def make_mirror(mirror, files, new_text):
         while folder not in own:
             own.add(folder)
             folder = os.path.dirname(folder)
+    created = collections.defaultdict(list)     # folder -> the files of new_text that aren't there yet
+    for file in new_text:
+        if not os.path.exists(file):
+            created[os.path.dirname(file)].append(file)
     for folder in sorted(own):      # a folder before those in it
         os.makedirs(mirror + folder, exist_ok=True)
         try:
@@ -913,20 +1809,45 @@ def make_mirror(mirror, files, new_text):
             else:
                 with open(mirror + path, "wb") as f:
                     f.write(new)
+        for file in created.get(real(folder), ()):
+            with open(os.path.join(mirror + folder, os.path.basename(file)), "wb") as f:
+                f.write(new_text[file])
+
+
+INSERTED_FROM = re.compile(rb"// #insert text\. Generated from (.*):(\d+)\.\s*")
+
+
+@functools.lru_cache(maxsize=None)
+def inserted_texts(path):
+    """Of a file the compiler wrote a build's #insert-generated code in: the line each inserted text starts
+    at, and the file and line its #insert stands at. The compiler heads each text with three comment lines,
+    the middle one naming the #insert."""
+    starts, inserts = [], []
+    try:
+        with open(path, "rb") as f:
+            lines = f.read().split(b"\n")
+    except OSError:
+        return starts, inserts
+    for number, line in enumerate(lines, 1):
+        found = INSERTED_FROM.fullmatch(line)
+        if found:
+            starts.append(number + 2)
+            inserts.append((found.group(1).decode("utf-8", "replace"), int(found.group(2))))
+    return starts, inserts
 
 
 def verify(results, plan, sources, session):
-    """Compiles the renamed program and checks that each identifier binds to the same declaration as
-    before, with columns moved by the edits on its line and with the declaration's new name. It compiles
-    a mirror of the file tree, so no real file changes, and there the rename is whole: the uses outside
-    --root, which the run leaves alone, are renamed too."""
+    """Compiles the changed program and checks that each identifier binds to the same declaration as
+    before, at the place the changes move it to and with the declaration's new name. It compiles a mirror
+    of the file tree, so no real file changes, and there the change is whole: what the run leaves alone
+    outside --root is changed too."""
     compiled = [result for result in results if result.ok]
     if not compiled:
         return Check(False, "verify: not done: no build compiles", [])
-    if not plan.edits:
+    if not plan.mine:
         return Check(False, "verify: not done: nothing to rename", [])
-    edits = {**plan.edits, **plan.elsewhere}
-    new_text = apply_edits(edits, sources)
+    changes = plan.mine.with_those_of(plan.elsewhere)
+    new_text = apply_changes(changes, sources)
     loaded = {file for result in compiled for file in result.files + list(result.build.shims.values())}
     mirror = os.path.join(session.tmp, "mirror")
     make_mirror(mirror, [file for file in loaded if not is_under(file, [session.tmp])], new_text)
@@ -935,71 +1856,148 @@ def verify(results, plan, sources, session):
         build.make_shims(session.tmp)
     after = compile_all(builds, Sources(new_text), session)
 
-    shifts = collections.defaultdict(list)      # (file, line) -> [(col, how much longer the text there got)]
-    for at, edit in edits.items():
-        shifts[(at.file, at.line)].append((at.col, len(edit.new) - len(edit.old)))
+    columns = collections.defaultdict(list)     # (file, line) -> [(col, what goes in before it, how much longer the name there gets)]
+    for at, edit in changes.spans.items():
+        columns[(at.file, at.line)].append((at.col, len(edit.prefix), len(edit.new) - len(edit.old)))
+    lines = collections.defaultdict(list)       # file -> [(line, how many more lines follow it)]
+    for (file, line), texts in changes.added.items():
+        lines[file].append((line, len(texts)))
+    for file, line in changes.removed:
+        lines[file].append((line, -1))
 
+    def moved_line(file, line):
+        return line + sum(more for after_line, more in lines.get(file, ()) if after_line < line)
+
+    @functools.lru_cache(maxsize=None)
     def moved(at):
-        return at._replace(col=at.col + sum(longer for col, longer in shifts.get((at.file, at.line), ()) if col < at.col))
+        col = at.col + sum(before + (longer if col < at.col else 0)
+                           for col, before, longer in columns.get((at.file, at.line), ()) if col <= at.col)
+        return Loc(at.file, moved_line(at.file, at.line), col)
 
-    def bindings(result):
-        """(where, the declaration, its name) for each bound identifier. Every compilation writes its
-        #insert-generated code in a folder of its own, so a place in that code is named from the folder."""
-        def place(at):
-            inside = is_under(at.file, [result.generated])
-            return at._replace(file=os.path.relpath(at.file, result.generated)) if inside else at
+    # What the changes write themselves is new: nothing there was bound before.
+    new_lines = set()
+    for (file, line), texts in changes.added.items():
+        first = moved_line(file, line) + ((file, line) not in changes.removed)
+        new_lines.update((file, first + i) for i in range(len(texts)))
 
-        name = {decl.id: decl.name for decl in result.decls}
-        return {(place(use.at), place(use.decl), name[use.decl]) for use in result.uses}
+    def is_new(at):
+        return at.file in changes.created or (at.file, at.line) in new_lines
 
+    def place(result, at, before):
+        """Where `at` is once the changes are made; `before`: it is a place of the program as it is now.
+        A place in #insert-generated code is named by its #insert and the line in that insert's text: the
+        compiler writes the texts out in an order that differs from one compilation to the next, and
+        several texts of one #insert (a polymorph's) count as one."""
+        if not is_under(at.file, [result.generated]):
+            return moved(at) if before else at
+        starts, inserts = inserted_texts(at.file)
+        index = bisect.bisect_right(starts, at.line) - 1
+        if index < 0:
+            return at._replace(file=os.path.relpath(at.file, result.generated))
+        file, line = inserts[index]
+        insert = place(result, Loc(result.build.real_path(file), line, 0), before)
+        return Loc(f"{insert.file}:{insert.line}: the code inserted here", at.line - starts[index] + 1, at.col)
+
+    numbers = {}        # a binding (where, the declaration, its name) -> its number; sets of numbers compare fast
     new_name = {id: row.new_name for id, row in plan.rename.items()}
-    broken, changed, checked = [], set(), 0
+
+    def bindings(result, known, binding_of):
+        """The numbers of the build's bindings. `known` holds those of the records the builds share."""
+        name = {decl.id: decl.name for decl in result.decls}
+        found = set()
+        for use in result.uses:
+            number = known.get(id(use), -1)
+            if number == -1:
+                binding = binding_of(result, use, name[use.decl])
+                number = known[id(use)] = numbers.setdefault(binding, len(numbers)) if binding else None
+            if number is not None:
+                found.add(number)
+        return found
+
+    def binding_before(result, use, name):
+        if use.at in plan.move.replaced:
+            return None
+        return place(result, use.at, True), place(result, use.decl, True), new_name.get(use.decl, name)
+
+    def binding_after(result, use, name):
+        if is_new(use.at) or is_new(use.decl):
+            return None
+        return place(result, use.at, False), place(result, use.decl, False), name
+
+    stopped, changed, checked = collections.defaultdict(list), set(), 0     # stopped: an error -> the builds it stopped
+    known_before, known_after = {}, {}
     for was, now in zip(compiled, after):
-        want = {(moved(at), moved(decl), new_name.get(decl, name)) for at, decl, name in bindings(was)}
+        want = bindings(was, known_before, binding_before)
         checked += len(want)
         if not now.ok:
-            broken.append(f"{was.build.label}: {first_error(now.log.replace(mirror, ''))}")
+            stopped[first_error(now.log.replace(mirror, ''))].append(was.build.label)
             continue
-        for at, decl, name in want ^ bindings(now):
-            changed.add(f"{'no longer' if (at, decl, name) in want else 'now'} {at}: {name} declared at {decl}")
-    made = "the rename, made outside --root too for this check," if plan.elsewhere else "the rename"
-    if not broken and not changed:
-        return Check(True, f"verify: all {len(compiled)} builds compile with {made} and every identifier binds as "
-                           f"before ({checked} bindings checked)", [])
-    shown = sorted(changed)[:40]
-    more = [f"... and {len(changed) - len(shown)} more"] if len(changed) > len(shown) else []
-    return Check(True, f"verify: FAILED: with {made} {len(broken)} builds don't compile and {len(changed)} bindings change",
-                 broken + shown + more)
+        changed.update((number in want, number) for number in want ^ bindings(now, known_after, binding_after))
+    made = "the changes" if session.new_modules else "the rename"
+    if plan.elsewhere:
+        made += " (made outside --root too, for this check)"
+    if not stopped and not changed:
+        return Check(True, f"verify: {some(len(compiled), 'build')} compiled with {made}; every name still means what "
+                           f"it meant ({some(checked, 'use')} checked)", [])
+    broken = [f"{labels[0]}: {error}" + (f" (the same in {some(len(labels) - 1, 'more build')})" if len(labels) > 1 else "")
+              for error, labels in stopped.items()]
+    all_bindings = list(numbers)
+    described = sorted(f"{'no longer' if wanted else 'now'} {at}: {name} declared at {decl}"
+                       for wanted, (at, decl, name) in ((wanted, all_bindings[number]) for wanted, number in changed))
+    shown = described[:40]
+    more = [f"... and {len(described) - len(shown)} more"] if len(described) > len(shown) else []
+    return Check(True, f"verify: FAILED: with {made}, {some(sum(map(len, stopped.values())), 'build')} did not compile "
+                       f"and {some(len(described), 'name')} changed meaning", broken + shown + more)
 
 
 # ---------------------------------------------------------------- report and write
+
+def some(count, what):
+    return f"{count} {what}" + "s" * (count != 1)
+
 
 def report(args, rows, skipped, results, plan, check, sources, compile_seconds, total_seconds):
     decls_of = collections.defaultdict(list)
     for id, row in plan.rename.items():
         decls_of[row].append(id)
-    n_inferred = sum(1 for at in plan.edits if at in plan.program.inferred)
-    summary = (f"jai-rename: {len(results)} builds compiled in {compile_seconds:.1f}s (total {total_seconds:.1f}s); "
-               f"{len(rows)} rows, {len(plan.rename)} declarations, {len(plan.edits)} spans in {len(plan.new_text)} files"
-               f" ({n_inferred} of them in literals nested in literals, resolved by the collector)")
+    n_inferred = sum(1 for at in plan.mine.spans if at in plan.program.inferred)
+    asked = ([f"{some(len(rows), 'row')} for {some(len(plan.rename), 'declaration')}"] if rows else []) \
+        + ([some(len(plan.move.summary), "new module")] if plan.move.summary else [])
+    summary = f"jai-rename: {some(len(results), 'build')} compiled in {compile_seconds:.1f}s ({total_seconds:.1f}s in all). "
+    if plan.refused:
+        summary += "Refused: nothing changes."
+    else:
+        summary += (f"{', '.join(asked) or 'Nothing to do'}: {some(len(plan.new_text), 'file')} would change "
+                    f"({some(len(plan.mine.spans), 'name')}).")
+    if n_inferred and not plan.refused:
+        summary += f" {some(n_inferred, 'name')} in a literal inside a literal, which the tool worked out itself."
     sections = [
+        ("REFUSED: the run can't do this, and writes nothing", plan.refused),
         ("VERIFY FAILED (blocks --write)", check.failures),
-        ("clashes found without compiling (verify decides)" if check.ran else "CLASHES (block --write)", plan.clashes),
+        ("CLASHES (block --write)" if not check.ran else "clashes: the likely cause of the failed verify"
+         if check.failures else "clashes found without compiling (verify passed, so they don't block)", plan.clashes),
         ("clashes outside --root (not edited, not blocking)", plan.clashes_outside),
-        ("problems (spans not edited)", plan.problems),
-        ("rows no build saw a declaration for (check by hand: #if-ed out, misspelt, or not in --decls-in)",
-         [f"line {row.line_no}: {row}" for row in rows if not decls_of[row]]),
+        ("problems (places not edited)", plan.problems),
+        ("new modules", plan.move.summary),
+        ("names a new module uses from the module it leaves (it must import that module: move the names, or the "
+         "code that uses them, when you can)", plan.move.outside),
+        ("rows that rename nothing", [f"line {row.line_no}: {row}: {why}" for row, why in plan.why_none.items()]),
         ("rows naming several declarations (overloads, or one per #if branch), all renamed",
          [f"{row}: " + ", ".join(f"{os.path.basename(id.file)}:{id.line}" for id in sorted(decls_of[row]))
-          for row in rows if len(decls_of[row]) > 1]),
+          for row in rows if len(decls_of[row]) > 1 and (row.owner or not row.place)]),    # `{name}` asks for every one
         ("warnings", plan.warnings),
+        ("names the compiler tells nothing of (in an #if at file level, or a constant in a sum it worked out): "
+         "found by their text, not checked by verify", plan.untold),
         ("uses inside #insert-generated code (fix the generator by hand)", plan.generated),
-        ("old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand",
-         plan.unseen),
+        ("old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: "
+         "check by hand", plan.unseen),
+        ("names of a new module in code no build compiled (left as they are: check by hand)", plan.unseen_of_modules),
         ("old names in comments and strings (never edited)", plan.texts),
         ("table rows skipped", [f"line {n}: {line} ({why})" for n, line, why in skipped]),
         ("uses outside --root, left alone", [f"{file}: {n}" for file, n in sorted(plan.outside.items())]),
     ]
+    if plan.refused:    # what the run would have done is not news
+        sections = [sections[0]] + [section for section in sections if section[1] is plan.move.outside]
     sections = [(f"\n== {title}: {len(items)}", items) for title, items in sections if items]
     lines = [summary, check.verdict]
     for title, items in sections:
@@ -1011,12 +2009,15 @@ def report(args, rows, skipped, results, plan, check, sources, compile_seconds, 
         print("\n".join([summary, check.verdict] + [title for title, _ in sections]) + f"\n(full report: {args.report})")
     else:
         print(full)
+    if plan.refused:
+        return
 
     diff = []
     for file in sorted(plan.new_text):
-        old = sources.get(file).data.decode("utf-8", "replace").splitlines(keepends=True)
+        source = sources.get(file)
+        old = source.data.decode("utf-8", "replace").splitlines(keepends=True) if source else []
         new = plan.new_text[file].decode("utf-8", "replace").splitlines(keepends=True)
-        diff.extend(difflib.unified_diff(old, new, file, file))
+        diff.extend(difflib.unified_diff(old, new, file if source else "/dev/null", file))
     if args.diff:
         write_text(args.diff, "".join(diff))
         print(f"diff: {args.diff}")
@@ -1025,14 +2026,15 @@ def report(args, rows, skipped, results, plan, check, sources, compile_seconds, 
 
 
 def write_files(new_text):
-    """Replaces each file with its new bytes. Every new file is written out beside its old one first,
-    so a write that fails (a full disk, a read-only file) leaves all the old ones as they were."""
+    """Replaces each file with its new bytes, or makes it. Every new file is written out beside its old
+    one first, so a write that fails (a full disk, a read-only file) leaves all the old ones as they were."""
     staged = [(file + ".jai-rename-new", file) for file in new_text]
     try:
         for new, file in staged:
             with open(new, "wb") as f:
                 f.write(new_text[file])
-            shutil.copymode(file, new)
+            if os.path.exists(file):
+                shutil.copymode(file, new)
         for new, file in staged:
             os.replace(new, file)
     finally:
@@ -1050,15 +2052,16 @@ class Parser(argparse.ArgumentParser):
 def make_parser():
     parser = Parser(description="Compiler-driven rename of Jai declarations and their uses. See README.md.")
     add = parser.add_argument
-    add("--table", required=True, help="old<TAB>new[<TAB>kind[<TAB>...]] per line")
+    add("--table", default="", help="old<TAB>new[<TAB>kind[<TAB>...]] per line")
     add("--build", action="append", default=[], help='"MAIN [-import_dir D].. [-os OS] [-param MOD.NAME=VALUE].."; MAIN may be a glob')
+    add("--module", action="append", default=[], help='"[NAME=]IMPORT[:FOLDER]": make the folder a module of its own, imported as NAME :: #import "IMPORT"')
     add("--root", action="append", default=[], help="only files under these dirs are edited (default: each MAIN's dir)")
     add("--skip", action="append", default=[], help="never edit or scan files under these dirs, even inside a --root")
     add("--decls-in", action="append", default=[], help="only declarations in files under these dirs are renamed (default: the roots)")
     add("--write", action="store_true", help="rewrite the files (default: dry run)")
     add("--force", action="store_true", help="write even when verify fails or there are clashes")
-    add("--no-verify", action="store_true", help="don't compile the renamed program to check it")
-    add("--allow-fail", action="store_true", help="go on when a build fails to compile (its bindings so far still count)")
+    add("--no-verify", action="store_true", help="don't compile the changed program to check it")
+    add("--allow-fail", action="store_true", help="go on when a build fails to compile (what it told before the error still counts)")
     add("--report", default="", help="write the full report here (default: printed)")
     add("--diff", default="", help="write the diff here instead of printing it")
     add("-j", type=int, default=os.cpu_count() or 4, help="builds compiled at once")
@@ -1068,16 +2071,25 @@ def make_parser():
 def main():
     args = make_parser().parse_args()
     started = time.time()
-    rows, skipped = read_table(args.table)
+    if not args.table and not args.module:
+        die("give --table, --module or both")
+    rows, skipped = read_table(args.table) if args.table else ([], [])
     builds = [build for spec in args.build for build in parse_builds(spec)]
     if not builds:
         die("give at least one --build")
+    new_modules = [parse_new_module(spec, builds) for spec in args.module]
+    for new_module, other in itertools.permutations(new_modules, 2):
+        if new_module.name == other.name or is_under(new_module.folder, [other.folder]):
+            die(f"--module: {new_module.name} ({new_module.folder}) and {other.name} ({other.folder}) share a name or a folder")
     roots = [real(d) for d in args.root] or sorted({os.path.dirname(build.main) for build in builds})
     area = Area(roots, [real(d) for d in args.decls_in] or roots, [real(d) for d in args.skip])
 
     with tempfile.TemporaryDirectory(prefix="jai-rename-", ignore_cleanup_errors=True) as tmp:
-        session = Session(real(tmp), os.path.join(real(tmp), "names.txt"), args.j)
-        write_text(session.names_file, "\n".join(sorted({row.name for row in rows} | {row.new_name for row in rows})) + "\n")
+        session = Session(real(tmp), os.path.join(real(tmp), "names.txt"), args.j, new_modules)
+        names = {row.name for row in rows} | {row.new_name for row in rows} | {new_module.name for new_module in new_modules}
+        # Every identifier named as a new module's global is asked about: one no build binds is in code no build compiled.
+        names.update(name for new_module in new_modules for name in names_declared_in(new_module.folder))
+        write_text(session.names_file, "\n".join(sorted(names)) + "\n")
         for build in builds:
             build.make_shims(session.tmp)
         sources = Sources()
@@ -1091,22 +2103,26 @@ def main():
             warn("(fix the builds, drop them, or pass --allow-fail)")
             sys.exit(EXIT_BUILD_FAILED)
 
-        plan = make_plan(rows, results, area, sources, session.tmp)
-        if args.no_verify:
+        plan = make_plan(rows, new_modules, results, area, sources, session.tmp)
+        if plan.refused:
+            check = Check(False, "verify: not done: the run is refused", [])
+        elif args.no_verify:
             check = Check(False, "verify: not done (--no-verify)", [])
         else:
             check = verify(results, plan, sources, session)
         report(args, rows, skipped, results, plan, check, sources, compile_seconds, time.time() - started)
+        if plan.refused:
+            sys.exit(EXIT_REFUSED)
         if not args.write:
             return
         if check.failures and not args.force:
-            warn("NOT WRITTEN: the renamed program fails verify, above (fix what it says, or --force).")
+            warn("NOT WRITTEN: verify failed, above (fix what it says, or --force).")
             sys.exit(EXIT_VERIFY_FAILED)
         if plan.clashes and not check.ran and not args.force:
             warn("NOT WRITTEN: clashes above (fix the table, or --force).")
             sys.exit(EXIT_CLASHES)
         write_files(plan.new_text)
-        print(f"\nwrote {len(plan.new_text)} files" + (", though verify failed (--force)" if check.failures else ""))
+        print(f"\nwrote {some(len(plan.new_text), 'file')}" + (", though verify failed (--force)" if check.failures else ""))
 
 
 if __name__ == "__main__":

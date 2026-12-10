@@ -1,0 +1,9 @@
+draw_rect	rect
+draw_frame_begin	frame_begin
+draw_kind_t	kind_t
+draw_count	count
+DRAW_LIMIT	LIMIT
+DRAW_ROUNDED	ROUNDED
+{u: ui_t}	{ui}
+(u: *ui_t)	(ui)
+label_of	label_for

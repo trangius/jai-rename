@@ -1,0 +1,4 @@
+$ jai-rename.py --module kit=Kit --build app/app.jai -import_dir mod --root .
+-- stderr
+jai-rename: --module kit=Kit: proto/modules/mod/Kit has a module.jai: it is a module already
+-- exit 64

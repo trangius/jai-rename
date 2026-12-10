@@ -31,21 +31,88 @@ Tab separated: `old  new  [kind]`. A first line `old  new` is taken as a header.
 | `rect_t.w  rect_t.width` | the field `w` of `rect_t` |
 | `text_wrap_t.NONE  text_wrap_t.NO_WRAP` | one enum member |
 | `link(name)  link(test_name)` | the parameter `name` of `link`, also `name =` in calls |
+| `link{count}  link{total}` | the local `count` of `link` |
+| `{u: *ui_t}  {ui}` | every local `u` of type `*ui_t` |
+| `(u: *ui_t)  (ui)` | every parameter `u` of type `*ui_t` |
+| `{i}  {index}` | every local `i`, whatever its type |
 
 - The new name may leave out the owner: `rect_t.w  width`. It can't name another owner.
+- A local is anything declared inside a procedure, a named `for` iterator too (`for item: list`).
+- Write a type without the module's name: `*ui_t`, not `*jaiui.ui_t`.
 - `kind` narrows a row to one kind of declaration: `proc`, `macro`, `struct`, `enum`, `type`, `const`,
-  `global`, `field`, `enum_member`, `param`.
+  `global`, `local`, `field`, `enum_member`, `param`.
+- A row renames the declarations under `--decls-in`. A row for every local or parameter of a name
+  (`{u: *ui_t}`, `(u: *ui_t)`, `{i}`) also renames them in every file the run edits, so an app can take
+  a library's table as it is.
+- A row that renames nothing is listed in the report with the reason.
 - Rows the tool can't use are skipped and listed in the report, each with the reason.
+
+## Making a folder a module of its own
+
+`--module` turns a folder of a module into a module with a name. No file moves.
+
+    jai-rename.py --module draw=jaiui/draw --build "sample/main.jai -import_dir .." --root .
+
+Here jaiui's folder `draw/` becomes the module `jaiui/draw`, imported as `draw`:
+
+- `draw/module.jai` is written. It holds the `#load` lines jaiui had for the folder and the imports the
+  folder's files need. Those `#load` lines leave jaiui.
+- Every use from outside the folder gets the name: `draw_rect(..)` and `jaiui.draw_rect(..)` both become
+  `draw.draw_rect(..)`. Uses inside the folder stay as they are.
+- `draw :: #import "jaiui/draw";` is added once to each program or module that needs it, in its main file
+  or `module.jai`. A program that imports jaiui without a name keeps its names bare and gets
+  `#import "jaiui/draw";`.
+
+The form is `--module [NAME=]IMPORT[:FOLDER]`. `NAME` defaults to the last part of `IMPORT`. Leave out
+`FOLDER` when a build's import dirs lead to it. Repeat `--module` for more folders.
+
+A table can go in the same run: with the row `draw_rect  rect` the uses become `draw.rect(..)`.
+
+### Apps and other libraries
+
+Everything that uses the module needs a run of its own, with the **same** `--module` list and the **same**
+table as the module's own run:
+
+- An app: see "Moving an app to a new jaiui". Only the app is edited.
+- Another library that uses the module (a `modules/jaidoc` that calls jaiui): run it in its own repo
+  before the apps that use it.
+
+### What stops a run
+
+The tool refuses, and writes nothing, when the new module can't be made:
+
+- The folder uses names of the module it leaves, and a program imports that module with parameters
+  (`#import "jaiui"(GPU=.GL)`). The new module would import jaiui without parameters, and the program
+  would get two jaiuis. The report lists the names: move them, or the code that uses them, first.
+- The folder is under `--skip`, or outside `--root`, while the module it leaves is not.
+- A `#load` of the folder's file does not stand alone on its line, stands in an `else` branch, or is
+  under more than one `#if`.
+
+### What needs your eye
+
+- **Names a new module uses from the module it leaves.** The tool writes them as `jaiui.name` and lets
+  the new module import jaiui. It compiles, but the two now import each other: move those names, or
+  that code, when you can. A new module that uses another new module is fine and is not listed.
+- **Clashes.** A name means something else where it is written:
+  - the module's name is already a local, a parameter, a field or a global there (a field `draw`), or a
+    global of a module imported without a name;
+  - two rows give the same new name, or a row gives the name of another global, and a program has both
+    without a module's name;
+  - a macro names a global of the new module with a backtick. The name is looked up where the macro is
+    called, and not every caller has the module's name.
+
+  Rename what is in the way with a table row, pick another `NAME`, or drop the row.
 
 ## Options
 
 | option | meaning |
 |---|---|
 | `--table` | the file of renames |
+| `--module` | a folder to make a module of its own (see above); give `--table`, `--module` or both |
 | `--build` | one compilation (see below); repeat it for each configuration |
 | `--root` | only files under this folder are edited (default: the folder of each main file) |
-| `--decls-in` | only declarations under this folder are renamed (default: the roots) |
-| `--skip` | a folder to leave alone, even inside a root |
+| `--decls-in` | declarations under this folder are renamed (default: the roots) |
+| `--skip` | a folder to leave alone, even inside a root; a `--decls-in` inside it still counts |
 | `--write` | edit the files, if verify passes |
 | `--force` | write even if verify fails |
 | `--no-verify` | skip verify; a clash then stops `--write` |
@@ -54,10 +121,11 @@ Tab separated: `old  new  [kind]`. A first line `old  new` is taken as a header.
 | `--diff` | a file for the diff, instead of printing it |
 | `-j` | builds compiled at once (default: all cores) |
 
-`--root`, `--decls-in`, `--skip` and `--build` can be given several times.
+`--root`, `--decls-in`, `--skip`, `--module` and `--build` can be given several times.
 
 Exit status: 0 done, 2 a build doesn't compile, 3 `--write` refused because verify failed, 1 `--write`
-refused because of clashes (only when verify didn't run), 64 a mistake in the command line.
+refused because of clashes (only when verify didn't run), 4 the run is refused (see "What stops a run"),
+64 a mistake in the command line.
 
 ### A build
 
@@ -73,9 +141,9 @@ OS, each `#if` branch.
 
 ## Verify
 
-Every run, dry or not, compiles the renamed program and checks that each identifier still refers to the
-same declaration as before. This happens in a temporary copy, so your files are untouched until it passes.
-In the copy, uses outside `--root` are renamed too, so the whole rename is checked even when the run edits
+Every run, dry or not, compiles the changed program and checks that each name still means the same
+declaration as before. This happens in a temporary copy, so your files are untouched until it passes.
+In the copy, uses outside `--root` are changed too, so the whole change is checked even when the run edits
 only part of it. Verify doubles the run time.
 
 If verify fails, `--write` writes nothing. `--force` writes anyway.
@@ -86,14 +154,19 @@ Only sections with something in them are printed.
 
 | section | meaning |
 |---|---|
+| Refused | why the run can't do what it was asked; nothing is written |
 | Verify failed | the compiler's error, or the names that would change meaning; fix the table or the code |
-| Clashes | the likely reason, in plain words: the new name is already taken, or a local would hide it |
+| Clashes | what would go wrong, found without compiling: the new name is already taken, a local would hide it, and so on. When verify passes they don't block |
 | Problems | places that should have been edited and weren't |
-| Rows no build saw | misspelt, outside `--decls-in`, or in code no build compiles |
+| New modules | each `--module`: its files, how many uses got its name, how many programs import it |
+| Names a new module uses from the module it leaves | see "What needs your eye" |
+| Rows that rename nothing | each with the reason: misspelt, outside `--decls-in`, under `--skip`, or no declaration of that kind or type |
 | Rows naming several declarations | overloads or `#if` variants; all of them are renamed |
 | Warnings | for example a `#foreign` procedure, which keeps its C name |
+| Names the compiler tells nothing of | found by their text: in an `#if` at file level, or a constant in a sum the compiler worked out. Read them |
 | Uses inside `#insert`-generated code | the tool can't edit these (see Limits) |
-| Old names never bound | the old name stands in code no build compiled; check by hand |
+| Old names in code no build compiled | left as they are; check by hand. A row for every local of a name gets one line with a count |
+| Names of a new module in code no build compiled | the same, for names that need the module's name |
 | Old names in comments and strings | listed, never edited |
 | Table rows skipped | each with the reason |
 | Uses outside `--root` | counted per file and left alone |
@@ -104,9 +177,22 @@ Only sections with something in them are printed.
   old names stand.
 - A name inside an `#insert` string can't be renamed, and verify fails because of it. Write with `--force`,
   then fix the string by hand.
-- Locals and `for` iterators can't be renamed.
+- The unnamed `it` and `it_index` of a `for` can't be renamed.
 - One overload can't be picked out of a set, except by narrowing `--decls-in`.
 - Verify can fail wrongly when a `#load` uses `..` to leave a symlinked folder.
+
+With `--module`:
+
+- An operator overload or a `for_expansion` is found only through an import without a name. Where one
+  is used across the folder's edge, the tool adds that import beside the named one and warns.
+- A new module that uses names of the module it leaves imports that module without parameters. The run
+  is refused when a build gives that module parameters. When no build does, the tool only warns: a
+  program outside the run that gives them would get two of that module.
+- A file of the folder that is also imported as a module of its own (`#import "jaiui/images/svg"`) stays
+  one; code that reaches it that way is left alone.
+- A macro that names a global with a backtick looks it up where it is called. The tool can't see the
+  callers: it lists the name as a clash or warns, and verify decides.
+- A file of the folder that no build loads is unknown to the tool. It warns.
 
 ## Moving an app to a new jaiui
 
@@ -121,6 +207,12 @@ until the rename is written.
          --build "tests/*_test.jai -import_dir modules -import_dir ." \
          --root app --root tests --decls-in modules/jaiui --report report.txt --diff rename.diff
 
+   If the new jaiui has folders made into modules, add the same `--module draw=jaiui/draw` here.
+   If the app's files lie beside `modules/`, not in a folder of their own, give
+   `--root . --skip modules --decls-in modules/jaiui`.
+   A row such as `{u: *ui_t}  {ui}` renames the app's own locals too. To rename a global or a field of
+   the app's own in the same run (one that clashes with a module's name), add `--decls-in .`.
+
 2. Fix what the report says, then run it again with `--write`.
 3. Swap in the new jaiui, build and run the tests.
 4. Fix by hand what a table can't say: reordered or removed arguments, ints that became enums (an int
@@ -128,9 +220,13 @@ until the rename is written.
 
 ## Results
 
-jaiui with `examples/jaiui-tricky.tsv` (22 hard rows, 102 builds): 2513 spans in 168 files, all 332253
-bindings unchanged, in about 70 s on a 12-core Mac. A `sed` rename of the same names breaks the build.
-Glint with `examples/glint-tricky.tsv` (20 builds): 2498 spans in 117 files, all 120500 bindings unchanged.
+jaiui with `examples/jaiui-tricky.tsv` (22 hard rows, 102 builds): 2513 names in 168 files, every use
+checked (332253), in about 70 s on a 12-core Mac. A `sed` rename of the same names breaks the build.
+Glint with `examples/glint-tricky.tsv` (20 builds): 2498 names in 117 files, 120500 uses checked.
+jaiui with nine folders made modules by `--module` (96 builds): 19664 names in 190 files, 1713643 uses
+checked, in about 330 s.
+Glint's jaiui with three folders made modules (clay, theme, edit) and a table of 191 rows: 86 builds of the
+library and 19 of the app pass verify, and all 105 programs build afterwards.
 
 ## How it works
 

@@ -1,0 +1,34 @@
+$ jai-rename.py --table shared.tsv --build shared.jai
+jai-rename: 1 build compiled in Ns (Ns in all). 1 row for 1 declaration: 1 file would change (3 names).
+verify: FAILED: with the rename, 1 build did not compile and 0 names changed meaning
+
+== VERIFY FAILED (blocks --write): 1
+  shared.jai: proto/locals/shared.jai:5,23: Error: Undeclared identifier 'ui'.
+
+== clashes: the likely cause of the failed verify: 1
+  {u: *ui_t} -> {ui}: the name at proto/locals/shared.jai:5:23 is one text for several declarations (a macro's backticked name is looked up in each caller): it would become ui, and it is also the local u at proto/locals/shared.jai:12, which keeps its name
+
+== old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 1
+  u: 13 places in 1 file
+
+== old names in comments and strings (never edited): 1
+  proto/locals/locals.jai:16: u in a comment: other :: (u: int) -> int {            // a `u` of another type
+
+--- proto/locals/shared.jai
++++ proto/locals/shared.jai
+@@ -2,11 +2,11 @@
+ #import "Basic";
+ ui_t :: struct { n: int; }
+ other_t :: struct { n: int; }
+-bump :: () #expand { `u.n += 1; }
++bump :: () #expand { `ui.n += 1; }
+ run :: () -> int {
+-    u := New(ui_t);
++    ui := New(ui_t);
+     bump();
+-    return u.n;
++    return ui.n;
+ }
+ run_other :: () -> int {
+     u := New(other_t);
+-- exit 0

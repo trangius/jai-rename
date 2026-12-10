@@ -1,12 +1,12 @@
 $ jai-rename.py --table t6.tsv --build main.jai -import_dir mod --root mod --write
-jai-rename: 1 builds compiled in Ns (total Ns); 3 rows, 3 declarations, 6 spans in 1 files (0 of them in literals nested in literals, resolved by the collector)
-verify: all 1 builds compile with the rename, made outside --root too for this check, and every identifier binds as before (64 bindings checked)
+jai-rename: 1 build compiled in Ns (Ns in all). 3 rows for 3 declarations: 1 file would change (6 names).
+verify: 1 build compiled with the rename (made outside --root too, for this check); every name still means what it meant (64 uses checked)
 
 == uses outside --root, left alone: 1
   proto/main.jai: 8
 
 
-wrote 1 files
+wrote 1 file
 -- exit 0
 -- written
 --- mod/Lib/module.jai

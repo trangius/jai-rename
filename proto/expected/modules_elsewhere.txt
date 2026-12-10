@@ -1,0 +1,4 @@
+$ jai-rename.py --module draw=Other/draw:mod/Kit/draw --build app/app.jai -import_dir mod --root .
+-- stderr
+jai-rename: --module draw=Other/draw:mod/Kit/draw: #import "Other/draw" would not find proto/modules/mod/Kit/draw: no build's import dirs hold it under that name
+-- exit 64
