@@ -1,0 +1,28 @@
+$ jai-rename.py --table t5.tsv --build later.jai --write --force
+jai-rename: 1 builds compiled in Ns (total Ns); 1 rows, 1 declarations, 2 spans in 1 files (0 of them in literals nested in literals, resolved by the collector)
+verify: FAILED: with the rename 1 builds don't compile and 0 bindings change
+
+== VERIFY FAILED (blocks --write): 1
+  later.jai: proto/later.jai:5,10: Error: Identifier 'second' is used here but shadowed later in the same block, so it is being used before declared.
+
+== old names in comments and strings (never edited): 2
+  proto/later.jai:1: first in a comment: // A clash only the compiler sees: `first` renamed to `second` is then used above a local `second`.
+  proto/scope.jai:1: first in a comment: // Jai 0.3: first-class Scope, #scope_bind, new-style for_expansion, `using Macro()`, defer,scope, dot-less literals.
+
+
+wrote 1 files, though verify failed (--force)
+-- exit 0
+-- written
+--- later.jai
++++ later.jai
+@@ -1,8 +1,8 @@
+ // A clash only the compiler sees: `first` renamed to `second` is then used above a local `second`.
+ #import "Basic";
+-first :: () -> int { return 1; }
++second :: () -> int { return 1; }
+ main :: () {
+-    a := first();
++    a := second();
+     second :: () -> int { return 2; }
+     print("% %\n", a, second());
+ }

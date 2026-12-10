@@ -1,5 +1,9 @@
 $ jai-rename.py --table t.tsv --build main.jai -import_dir mod --root mod
 jai-rename: 1 builds compiled in Ns (total Ns); 11 rows, 11 declarations, 20 spans in 1 files (0 of them in literals nested in literals, resolved by the collector)
+verify: FAILED: with the rename, made outside --root too for this check, 1 builds don't compile and 0 bindings change
+
+== VERIFY FAILED (blocks --write): 1
+  main.jai -import_dir mod: GENERATED/.added_strings_w3.jai:6,6: Error: Undeclared identifier 'text'.
 
 == rows no build saw a declaration for (check by hand: #if-ed out, misspelt, or not in --decls-in): 1
   line 9: fancy -> fancier

@@ -1,5 +1,6 @@
 $ jai-rename.py --table t.tsv --build main.jai -import_dir mod --root . --skip mod
 jai-rename: 1 builds compiled in Ns (total Ns); 11 rows, 0 declarations, 0 spans in 0 files (0 of them in literals nested in literals, resolved by the collector)
+verify: not done: nothing to rename
 
 == rows no build saw a declaration for (check by hand: #if-ed out, misspelt, or not in --decls-in): 11
   line 1: text -> label_text

@@ -36,6 +36,10 @@ CASES = {   # name -> the arguments, run inside the copy of proto/
     "write":           ["--table", "t3.tsv", "--build", "nest.jai", "--build", "scope.jai", "--write"],
     "write_clashes":   ["--table", "t2.tsv", "--build", MAIN, "--write"],
     "write_generated": ["--table", "t.tsv", "--build", MAIN, "--write"],   # verify fails: #insert text isn't renamed
+    "write_later":     ["--table", "t5.tsv", "--build", "later.jai", "--write"],    # verify fails; no clash is seen
+    "write_forced":    ["--table", "t5.tsv", "--build", "later.jai", "--write", "--force"],
+    "write_unchecked": ["--table", "t2.tsv", "--build", MAIN, "--write", "--no-verify"],    # the clashes block it
+    "write_root":      ["--table", "t6.tsv", "--build", MAIN, "--root", "mod", "--write"],  # main.jai is left alone
 }
 
 

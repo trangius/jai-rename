@@ -1,5 +1,6 @@
 $ jai-rename.py --table t4.tsv --build ov.jai --report report.txt --diff rename.diff
 jai-rename: 1 builds compiled in Ns (total Ns); 1 rows, 2 declarations, 4 spans in 1 files (0 of them in literals nested in literals, resolved by the collector)
+verify: all 1 builds compile with the rename and every identifier binds as before (3 bindings checked)
 
 == rows naming several declarations (overloads, or one per #if branch), all renamed: 1
 

@@ -1,7 +1,11 @@
 $ jai-rename.py --table t2.tsv --build main.jai -import_dir mod --write
 jai-rename: 1 builds compiled in Ns (total Ns); 3 rows, 4 declarations, 16 spans in 2 files (0 of them in literals nested in literals, resolved by the collector)
+verify: FAILED: with the rename 1 builds don't compile and 0 bindings change
 
-== CLASHES (block --write): 3
+== VERIFY FAILED (blocks --write): 1
+  main.jai -import_dir mod: proto/main.jai:7,10: Error: Identifier 'n' is used here but shadowed later in the same block, so it is being used before declared.
+
+== clashes found without compiling (verify decides): 3
   point_t.x -> point_t.y: the use at proto/main.jai:19:5 would bind to the using of y at proto/main.jai:18
   point_t.x -> point_t.y: y already declared in the same scope at proto/mod/Lib/module.jai:5 (field)
   text -> n: the use at proto/main.jai:16:29 would bind to the local n at proto/main.jai:15
@@ -33,5 +37,5 @@ jai-rename: 1 builds compiled in Ns (total Ns); 3 rows, 4 declarations, 16 spans
   proto/mod/Lib/module.jai:11: plain in a string: else      { plain :: () -> int { return text("plain"); } }
 
 -- stderr
-NOT WRITTEN: clashes above (fix the table, or --force).
--- exit 1
+NOT WRITTEN: the renamed program fails verify, above (fix what it says, or --force).
+-- exit 3

@@ -1,5 +1,6 @@
 $ jai-rename.py --table t3.tsv --build nest.jai --build scope.jai --write
 jai-rename: 2 builds compiled in Ns (total Ns); 6 rows, 9 declarations, 33 spans in 2 files (12 of them in literals nested in literals, resolved by the collector)
+verify: all 2 builds compile with the rename and every identifier binds as before (147 bindings checked)
 
 == rows naming several declarations (overloads, or one per #if branch), all renamed: 3
   R.x -> R.left: nest.jai:2, scope.jai:6
@@ -23,7 +24,6 @@ jai-rename: 2 builds compiled in Ns (total Ns); 6 rows, 9 declarations, 33 spans
 
 
 wrote 2 files
-verify: all 2 builds that compiled before still compile, and every identifier binds as before (147 bindings checked)
 -- exit 0
 -- written
 --- nest.jai

@@ -1,7 +1,12 @@
 $ jai-rename.py --table t2.tsv --build main.jai -import_dir mod --build main.jai -import_dir mod -param Lib.FANCY=true
 jai-rename: 2 builds compiled in Ns (total Ns); 3 rows, 4 declarations, 17 spans in 2 files (0 of them in literals nested in literals, resolved by the collector)
+verify: FAILED: with the rename 2 builds don't compile and 0 bindings change
 
-== CLASHES (block --write): 3
+== VERIFY FAILED (blocks --write): 2
+  main.jai -import_dir mod: proto/main.jai:7,10: Error: Identifier 'n' is used here but shadowed later in the same block, so it is being used before declared.
+  main.jai -import_dir mod -param Lib.FANCY=true: proto/main.jai:7,10: Error: Identifier 'n' is used here but shadowed later in the same block, so it is being used before declared.
+
+== clashes found without compiling (verify decides): 3
   point_t.x -> point_t.y: the use at proto/main.jai:19:5 would bind to the using of y at proto/main.jai:18
   point_t.x -> point_t.y: y already declared in the same scope at proto/mod/Lib/module.jai:5 (field)
   text -> n: the use at proto/main.jai:16:29 would bind to the local n at proto/main.jai:15

@@ -3,13 +3,14 @@
 // typechecker bound an identifier to it. jai-rename.py runs it once per build and does the rest.
 //
 // Records (tab separated, one per line). Only the record_* procedures below write them and only
-// read_records in jai-rename.py reads them:
+// read_result in jai-rename.py reads them:
 //     D  id  name  kind  owner  scope  imported  foreign    a declaration (id = file:line:col of its name)
 //     U  id  file  line  col0  col1  how  inferred          an identifier bound to declaration id
 //     M  name  owner  file  line  col0  col1                an identifier that is member `name` of type `owner`,
 //                                                           whose declaration the collector didn't find
 //     I  name  scope  line  col0  id                        a `using` at line:col0 of block `scope` brings in
 //                                                           `name` (declared at id)
+//     F  file                                               a file the build loaded
 //     OK | FAIL                                             last line: did the build typecheck
 // kind:     a kind_t, in lower case.
 // scope:    M:module, B:span of a block, P:span of a procedure header that has no body, R:span of a procedure
@@ -149,6 +150,10 @@ record_member :: (name: string, owner: string, n: *Code_Node) {
 record_using :: (m: *Code_Declaration, scope: scope_t, statement: *Code_Node) {
     if !wanted(m.name)  return;
     record(tprint("I\t%\t%\t%\t%\t%\n", m.name, scope_text(scope, m), statement.l0, statement.c0, id_of(m)));
+}
+
+record_file :: (path: string) {
+    record(tprint("F\t%\n", path));
 }
 
 record_declarations :: () {
@@ -639,6 +644,7 @@ usage_error :: (message: string) {
             failed = (cast(*Message_Complete) message).error_code != .NONE;
             break;
         }
+        if message.kind == .FILE  record_file((cast(*Message_File) message).fully_pathed_filename);
         if message.kind != .TYPECHECKED  continue;
         tc := cast(*Message_Typechecked) message;
         for tc.all {

@@ -154,25 +154,41 @@ def read_table(path):
 class Build:
     """One compilation."""
 
-    def __init__(self, label, main, imports, os_name, params):
+    def __init__(self, label, main, imports, os_name, params, mirror=""):
         self.label = label          # the --build text, with the file a glob matched as its main
         self.main = main
         self.imports = imports
         self.os = os_name
         self.params = params        # module -> [(parameter, value)]
+        self.mirror = mirror        # the mirror of the file tree this build is of, if any (see make_mirror)
+        self.shim_dir = ""          # goes first in the import path, if there are shims
         self.shims = {}             # shim file -> the module file it stands in for
         self.shim_lines = {}        # module file -> the lines its shim changed
+
+    def in_mirror(self, mirror):
+        """The same build, of the file tree at `mirror`."""
+        return Build(self.label, mirror + self.main, [mirror + d for d in self.imports], self.os, self.params, mirror)
+
+    def real_path(self, path):
+        """A path the compiler names -> the real file it stands for."""
+        if path == "?":
+            return path
+        path = real(path)                   # in a mirror, a link leads to the real file
+        path = self.shims.get(path, path)
+        if self.mirror and path.startswith(self.mirror + os.sep):
+            path = real(path[len(self.mirror):])
+        return path
 
     def find_module(self, module):
         for d in self.imports + [os.path.join(os.path.dirname(self.main), "modules")]:
             path = os.path.join(d, module, "module.jai")
             if os.path.exists(path):
-                return real(path)
+                return path
         die(f"build '{self.label}': -param: no {module}/module.jai in the import dirs")
 
     def make_shims(self, tmp):
         """-param MOD.NAME=VALUE: a copy of MOD's module.jai, first in the import path, whose
-        #module_parameters default for NAME is VALUE and whose #loads point back at the real files."""
+        #module_parameters default for NAME is VALUE and whose #loads point back at the module's files."""
         if not self.params:
             return
         shim_dir = tempfile.mkdtemp(prefix="shim", dir=tmp)
@@ -197,9 +213,9 @@ class Build:
             shim = os.path.join(shim_dir, module, "module.jai")
             os.makedirs(os.path.dirname(shim))
             write_text(shim, "\n".join(lines))
-            self.shims[real(shim)] = source
-            self.shim_lines[source] = changed
-        self.imports.insert(0, real(shim_dir))
+            self.shims[real(shim)] = self.real_path(source)
+            self.shim_lines[self.real_path(source)] = changed
+        self.shim_dir = real(shim_dir)
 
 
 def declares_main(path):
@@ -253,24 +269,9 @@ class Tokens(NamedTuple):
 
 class Source:
     """A file's bytes and lines, and its tokens when asked for."""
-    cache = {}
 
-    @classmethod
-    def get(cls, path):
-        """The file at path, or None if there is none."""
-        if path not in cls.cache:
-            cls.cache[path] = Source(path) if os.path.isfile(path) else None
-        return cls.cache[path]
-
-    @classmethod
-    def forget(cls):
-        """The files have changed on disk."""
-        cls.cache.clear()
-
-    def __init__(self, path):
-        self.path = path
-        with open(path, "rb") as f:
-            self.data = f.read()
+    def __init__(self, data):
+        self.data = data
         self.lines = self.data.split(b"\n")
         self.starts = [0]       # the offset each line starts at
         for line in self.lines[:-1]:
@@ -379,6 +380,34 @@ class Source:
         return Tokens(idents, texts)
 
 
+class Sources:
+    """The files' text, each read once. `changed` (file -> bytes) stands in for the files it names: what
+    they hold after the rename."""
+
+    def __init__(self, changed=None):
+        self.changed = changed or {}
+        self.cache = {}
+
+    def get(self, path):
+        """The file at path, or None if there is none."""
+        if path not in self.cache:
+            if path in self.changed:
+                self.cache[path] = Source(self.changed[path])
+            elif os.path.isfile(path):
+                with open(path, "rb") as f:
+                    self.cache[path] = Source(f.read())
+            else:
+                self.cache[path] = None
+        return self.cache[path]
+
+
+class Session(NamedTuple):
+    """What every compilation of a run shares."""
+    tmp: str            # a folder of its own, removed at the end
+    names_file: str     # the names asked about, one a line
+    jobs: int           # builds compiled at once
+
+
 # ---------------------------------------------------------------- what the collector says
 
 class Loc(NamedTuple):
@@ -456,25 +485,29 @@ class Result(NamedTuple):
     build: Build
     ok: bool                    # it typechecked
     log: str                    # what the compiler printed
+    generated: str              # the folder the compiler wrote this build's #insert-generated code in
+    files: list                 # the files it loaded, by the paths the compiler names them
     decls: list
     uses: list
     members: list
     usings: list
 
 
-def on_name(at, name, end=0):
+def on_name(sources, at, name, end=0):
     """`at`, with its column on the name itself (see Source.find_name). `end` is where the compiler's span
     ends, if it is longer than the name."""
-    source = Source.get(at.file)
+    source = sources.get(at.file)
     col = source.find_name(at.line, at.col, end or at.col + len(name), name) if source else None
     return at._replace(col=col) if col else at
 
 
-def read_result(build, exit_status, log, lines):
-    """The collector's records, which the top of collect.jai describes, as tuples: every path real, a
-    -param shim's path turned back into its module's, and every column on the name it is about."""
-    def path(text):
-        return text if text == "?" else build.shims.get(real(text), real(text))
+def read_result(build, sources, generated, exit_status, log, lines):
+    """The collector's records, which the top of collect.jai describes, as tuples: every path that of the
+    real file, and every column on the name it is about."""
+    path = build.real_path
+
+    def on(at, name, end=0):
+        return on_name(sources, at, name, end)
 
     def loc(text):
         file, line, col = text.rsplit(":", 2)
@@ -493,8 +526,8 @@ def read_result(build, exit_status, log, lines):
         return Scope(kind, path(file), tuple(int(n) for n in span))
 
     fields = [line.split("\t") for line in lines if line]
-    ids = {f[1]: (on_name(loc(f[1]), f[2]), f[2]) for f in fields if f[0] == "D"}     # the collector's id -> (id, name)
-    decls, uses, members, usings = [], [], [], []
+    ids = {f[1]: (on(loc(f[1]), f[2]), f[2]) for f in fields if f[0] == "D"}     # the collector's id -> (id, name)
+    files, decls, uses, members, usings = [], [], [], [], []
     for tag, *f in fields:
         if tag == "D":
             raw_id, name, kind, owner, where, imported, foreign = f
@@ -505,38 +538,43 @@ def read_result(build, exit_status, log, lines):
         elif tag == "U":
             raw_id, file, line, col, end, how, inferred = f
             decl, name = ids[raw_id]
-            at = on_name(Loc(path(file), int(line), int(col)), name, int(end))
+            at = on(Loc(path(file), int(line), int(col)), name, int(end))
             uses.append(Use(decl, at, how == "dot", inferred == "inferred"))
         elif tag == "M":
             name, owner, file, line, col, end = f
-            members.append(Member(name, owner, on_name(Loc(path(file), int(line), int(col)), name, int(end))))
+            members.append(Member(name, owner, on(Loc(path(file), int(line), int(col)), name, int(end))))
         elif tag == "I":
             name, where, line, col, raw_id = f
-            usings.append(Using(name, scope(where), int(line), int(col), on_name(loc(raw_id), name)))
+            usings.append(Using(name, scope(where), int(line), int(col), on(loc(raw_id), name)))
+        elif tag == "F":
+            files.append(os.path.normpath(f[0]))
         elif tag not in ("OK", "FAIL"):
             raise RuntimeError(f"collect.jai wrote a record jai-rename.py doesn't know: {tag}")
     ok = exit_status == 0 and bool(fields) and fields[-1] == ["OK"]
-    return Result(build, ok, log, decls, uses, members, usings)
+    return Result(build, ok, log, generated, files, decls, uses, members, usings)
 
 
-def run_collector(build, names_file, tmp):
-    """Compiles one build with collect.jai: the compiler's exit status, what it printed, and the lines the
-    collector wrote (none if it never got to the end)."""
-    work = tempfile.mkdtemp(prefix="build", dir=tmp)
+def run_collector(build, session):
+    """Compiles one build with collect.jai: the folder its generated code is in, the compiler's exit status,
+    what it printed, and the lines the collector wrote (none if it never got to the end)."""
+    work = tempfile.mkdtemp(prefix="build", dir=session.tmp)
     out, generated = os.path.join(work, "out.tsv"), os.path.join(work, "gen")
     os.makedirs(generated)
-    command = ["jai", COLLECT, "-quiet", "-", f"out={out}", f"names={names_file}", f"main={build.main}", f"tmp={generated}"]
+    command = ["jai", COLLECT, "-quiet", "-", f"out={out}", f"names={session.names_file}", f"main={build.main}",
+               f"tmp={generated}"]
     if build.os:
         command.append(f"os={build.os}")
-    command += [f"import={d}" for d in build.imports]
+    command += [f"import={d}" for d in [build.shim_dir] + build.imports if d]
     done = subprocess.run(command, capture_output=True, text=True, cwd=os.path.dirname(build.main))
-    return done.returncode, done.stdout + done.stderr, read_text(out).split("\n") if os.path.exists(out) else []
+    lines = read_text(out).split("\n") if os.path.exists(out) else []
+    return generated, done.returncode, done.stdout + done.stderr, lines
 
 
-def compile_all(builds, names_file, tmp, jobs):
-    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        outputs = list(pool.map(lambda build: run_collector(build, names_file, tmp), builds))
-    return [read_result(build, *output) for build, output in zip(builds, outputs)]
+def compile_all(builds, sources, session):
+    """Compiles the builds, several at once. `sources` is the text they are compiled from."""
+    with concurrent.futures.ThreadPoolExecutor(session.jobs) as pool:
+        outputs = list(pool.map(lambda build: run_collector(build, session), builds))
+    return [read_result(build, sources, *output) for build, output in zip(builds, outputs)]
 
 
 def first_error(log):
@@ -607,6 +645,7 @@ class Plan(NamedTuple):
     program: Program
     rename: dict            # declaration id -> the row that renames it
     edits: dict             # Loc -> Edit
+    elsewhere: dict         # Loc -> Edit, in the files outside --root: what the rename would change there
     new_text: dict          # file -> its bytes after the edits
     problems: list          # spans that should be edited and aren't
     generated: list         # uses in #insert-generated code
@@ -641,10 +680,9 @@ def match_rows(rows, program, area):
     return rename
 
 
-def generated_from(at):
+def generated_from(source, at):
     """Where the #insert that made the code at `at` is: the compiler heads each one's text with
     "Generated from FILE:LINE."."""
-    source = Source.get(at.file)
     for line in reversed(source.lines[:at.line] if source else []):
         found = re.search(rb"Generated from (.*:\d+)\.", line)
         if found:
@@ -652,38 +690,48 @@ def generated_from(at):
     return "generated code"
 
 
-def make_edits(rename, program, area, builds, tmp):
-    """One edit for each renamed declaration's name and for each identifier bound to it."""
-    edits, problems, generated, outside, kept_symbols = {}, [], set(), collections.Counter(), []
+def make_edits(rename, program, area, builds, sources, tmp):
+    """One edit for each renamed declaration's name and for each identifier bound to it. Those in files the
+    run may not edit are kept apart (elsewhere): verify makes them too, in its own copy of the files."""
+    edits, elsewhere, problems, generated, outside, kept_symbols = {}, {}, [], set(), collections.Counter(), []
 
     def rename_at(at, row, what):
-        source = Source.get(at.file)
+        source = sources.get(at.file)
+        mine = area.may_edit(at.file)
+        into = edits if mine else elsewhere
+        problem = ""
         if not source or os.path.basename(at.file).startswith(".added_strings") or at.file.startswith(tmp):
-            generated.add(f"{generated_from(at)}: #insert-generated code uses {row.name}")
-        elif not area.may_edit(at.file):
-            outside[at.file] += 1
-        elif any(at.line in build.shim_lines.get(at.file, ()) for build in builds):
-            problems.append(f"{row}: {at.file}:{at.line}: on a line a -param shim changed; not edited")
+            generated.add(f"{generated_from(source, at)}: #insert-generated code uses {row.name}")
+            return
+        if any(at.line in build.shim_lines.get(at.file, ()) for build in builds):
+            problem = f"{row}: {at.file}:{at.line}: on a line a -param shim changed; not edited"
         elif not source.has_name(at.line, at.col, row.name):
-            problems.append(f"{row}: {at}: {what} span doesn't hold '{row.name}': {source.line_text(at.line).strip()}")
-        elif at in edits and edits[at].new != row.new_name:
-            problems.append(f"{row}: {at}: renamed to both {edits[at].new} and {row.new_name}")
-        else:
-            edits[at] = Edit(row.name, row.new_name, row)
+            problem = f"{row}: {at}: {what} span doesn't hold '{row.name}': {source.line_text(at.line).strip()}"
+        elif at in into and into[at].new != row.new_name:
+            problem = f"{row}: {at}: renamed to both {into[at].new} and {row.new_name}"
+        if not mine:
+            outside[at.file] += 1       # counted and left alone, so a problem there is not one of this run
+        if not problem:
+            into[at] = Edit(row.name, row.new_name, row)
+        elif mine:
+            problems.append(problem)
 
     for id, row in rename.items():
         decl = program.decls[id]
         rename_at(id, row, "declaration")
-        if decl.foreign and area.may_edit(id.file):
-            # `name :: (...) #foreign lib;` links the C symbol `name`: keep it as `#foreign lib "name"`.
-            source = Source.get(decl.foreign.file)
-            if source and not source.lines[decl.foreign.line - 1][decl.foreign.col - 1:].lstrip().startswith(b'"'):
-                edits[decl.foreign] = Edit("", f' "{row.name}"', row)
+        # `name :: (...) #foreign lib;` links the C symbol `name`: keep it as `#foreign lib "name"`.
+        source = sources.get(decl.foreign.file) if decl.foreign else None
+        if source and not source.lines[decl.foreign.line - 1][decl.foreign.col - 1:].lstrip().startswith(b'"'):
+            keep = Edit("", f' "{row.name}"', row)
+            if area.may_edit(id.file):
+                edits[decl.foreign] = keep
                 kept_symbols.append(f"{row}: #foreign at {decl.foreign.file}:{decl.foreign.line} keeps its C symbol: "
                                     f"#foreign ... \"{row.name}\"")
+            else:
+                elsewhere[decl.foreign] = keep
         for at in sorted({at for at, _ in program.uses.get(id, ())}):
             rename_at(at, row, "use")
-    return edits, problems, sorted(generated), dict(outside), kept_symbols
+    return edits, elsewhere, problems, sorted(generated), dict(outside), kept_symbols
 
 
 class Hider(NamedTuple):
@@ -766,14 +814,14 @@ def find_clashes(rename, program, area):
     return sorted(clashes), sorted(outside), sorted(warnings)
 
 
-def apply_edits(edits):
+def apply_edits(edits, sources):
     """file -> its bytes with the edits made."""
     by_file = collections.defaultdict(list)
     for at, edit in edits.items():
         by_file[at.file].append((at.line, at.col, edit.old, edit.new))
     new_text = {}
     for file, spans in by_file.items():
-        source = Source.get(file)
+        source = sources.get(file)
         data = bytearray(source.data)
         for line, col, old, new in sorted(spans, reverse=True):
             start = source.offset(line, col)
@@ -782,7 +830,7 @@ def apply_edits(edits):
     return new_text
 
 
-def find_leftovers(rows, program, area):
+def find_leftovers(rows, program, area, sources):
     """What a human must look at in the files under --root: old names no build bound (unseen), and old
     names in comments and strings (texts)."""
     known = set(program.decls)      # every identifier some build declared or bound, for any of the table's names
@@ -805,7 +853,7 @@ def find_leftovers(rows, program, area):
         files.update(real(p) for p in glob.glob(os.path.join(root, "**", "*.jai"), recursive=True))
     unseen, texts = [], set()
     for file in sorted(f for f in files if area.may_edit(f)):
-        source = Source.get(file)
+        source = sources.get(file)
         for line, col, name in source.tokens.idents:
             if name in rows_named and Loc(file, line, col) not in known:
                 unseen.append(f"{file}:{line}:{col}: {name}: {source.line_text(line).strip()}")
@@ -818,20 +866,115 @@ def find_leftovers(rows, program, area):
     return unseen, sorted(texts)
 
 
-def make_plan(rows, results, area, tmp):
+def make_plan(rows, results, area, sources, tmp):
     builds = [result.build for result in results]
     program = merge(results)
     rename = match_rows(rows, program, area)
-    edits, problems, generated, outside, kept_symbols = make_edits(rename, program, area, builds, tmp)
+    edits, elsewhere, problems, generated, outside, kept_symbols = make_edits(rename, program, area, builds, sources, tmp)
     clashes, clashes_outside, warnings = find_clashes(rename, program, area)
-    unseen, texts = find_leftovers(rows, program, area)
-    return Plan(program, rename, edits, apply_edits(edits), problems, generated, outside,
+    unseen, texts = find_leftovers(rows, program, area, sources)
+    return Plan(program, rename, edits, elsewhere, apply_edits(edits, sources), problems, generated, outside,
                 clashes, clashes_outside, warnings + kept_symbols, unseen, texts)
 
 
-# ---------------------------------------------------------------- report, write, verify
+# ---------------------------------------------------------------- verify
 
-def report(args, rows, skipped, results, plan, compile_seconds, total_seconds):
+class Check(NamedTuple):
+    """Whether the renamed program still compiles and means the same."""
+    ran: bool
+    verdict: str        # one line for the report
+    failures: list      # if it ran: what is wrong; none if nothing is
+
+
+def make_mirror(mirror, files, new_text):
+    """Makes, at `mirror`, a file tree that looks like the real one with the rename made: a path P is there
+    as mirror + P. `files` are the files the builds load. Each folder one of them is in is a folder of the
+    mirror itself, and so are the folders above it, so that a `..` in a #load stays inside the mirror. In
+    those folders the files of new_text (real path -> bytes) are written out new, and everything else is a
+    link to the real thing."""
+    own = set()
+    for file in files:
+        folder = os.path.dirname(file)
+        while folder not in own:
+            own.add(folder)
+            folder = os.path.dirname(folder)
+    for folder in sorted(own):      # a folder before those in it
+        os.makedirs(mirror + folder, exist_ok=True)
+        try:
+            names = os.listdir(folder)
+        except OSError:             # can't be read: the mirror has only the way down from it
+            continue
+        for path in (os.path.join(folder, name) for name in names):
+            if path in own:
+                continue
+            new = new_text.get(real(path)) if path.endswith(".jai") else None
+            if new is None:
+                os.symlink(path, mirror + path)
+            else:
+                with open(mirror + path, "wb") as f:
+                    f.write(new)
+
+
+def verify(results, plan, sources, session):
+    """Compiles the renamed program and checks that each identifier binds to the same declaration as
+    before, with columns moved by the edits on its line and with the declaration's new name. It compiles
+    a mirror of the file tree, so no real file changes, and there the rename is whole: the uses outside
+    --root, which the run leaves alone, are renamed too."""
+    compiled = [result for result in results if result.ok]
+    if not compiled:
+        return Check(False, "verify: not done: no build compiles", [])
+    if not plan.edits:
+        return Check(False, "verify: not done: nothing to rename", [])
+    edits = {**plan.edits, **plan.elsewhere}
+    new_text = apply_edits(edits, sources)
+    loaded = {file for result in compiled for file in result.files + list(result.build.shims.values())}
+    mirror = os.path.join(session.tmp, "mirror")
+    make_mirror(mirror, [file for file in loaded if not is_under(file, [session.tmp])], new_text)
+    builds = [result.build.in_mirror(mirror) for result in compiled]
+    for build in builds:
+        build.make_shims(session.tmp)
+    after = compile_all(builds, Sources(new_text), session)
+
+    shifts = collections.defaultdict(list)      # (file, line) -> [(col, how much longer the text there got)]
+    for at, edit in edits.items():
+        shifts[(at.file, at.line)].append((at.col, len(edit.new) - len(edit.old)))
+
+    def moved(at):
+        return at._replace(col=at.col + sum(longer for col, longer in shifts.get((at.file, at.line), ()) if col < at.col))
+
+    def bindings(result):
+        """(where, the declaration, its name) for each bound identifier. Every compilation writes its
+        #insert-generated code in a folder of its own, so a place in that code is named from the folder."""
+        def place(at):
+            inside = is_under(at.file, [result.generated])
+            return at._replace(file=os.path.relpath(at.file, result.generated)) if inside else at
+
+        name = {decl.id: decl.name for decl in result.decls}
+        return {(place(use.at), place(use.decl), name[use.decl]) for use in result.uses}
+
+    new_name = {id: row.new_name for id, row in plan.rename.items()}
+    broken, changed, checked = [], set(), 0
+    for was, now in zip(compiled, after):
+        want = {(moved(at), moved(decl), new_name.get(decl, name)) for at, decl, name in bindings(was)}
+        checked += len(want)
+        if not now.ok:
+            broken.append(f"{was.build.label}: {first_error(now.log.replace(mirror, ''))}")
+            continue
+        for at, decl, name in want ^ bindings(now):
+            changed.add(f"{'no longer' if (at, decl, name) in want else 'now'} {at}: {name} declared at {decl}")
+    made = "the rename, made outside --root too for this check," if plan.elsewhere else "the rename"
+    if not broken and not changed:
+        return Check(True, f"verify: all {len(compiled)} builds compile with {made} and every identifier binds as "
+                           f"before ({checked} bindings checked)", [])
+    shown = sorted(changed)[:40]
+    more = [f"... and {len(changed) - len(shown)} more"] if len(changed) > len(shown) else []
+    return Check(True, f"verify: FAILED: with {made} {len(broken)} builds don't compile and {len(changed)} bindings change",
+                 broken + shown + more)
+
+
+# ---------------------------------------------------------------- report and write
+
+def report(args, rows, skipped, results, plan, check, sources, compile_seconds, total_seconds):
     decls_of = collections.defaultdict(list)
     for id, row in plan.rename.items():
         decls_of[row].append(id)
@@ -840,7 +983,8 @@ def report(args, rows, skipped, results, plan, compile_seconds, total_seconds):
                f"{len(rows)} rows, {len(plan.rename)} declarations, {len(plan.edits)} spans in {len(plan.new_text)} files"
                f" ({n_inferred} of them in literals nested in literals, resolved by the collector)")
     sections = [
-        ("CLASHES (block --write)", plan.clashes),
+        ("VERIFY FAILED (blocks --write)", check.failures),
+        ("clashes found without compiling (verify decides)" if check.ran else "CLASHES (block --write)", plan.clashes),
         ("clashes outside --root (not edited, not blocking)", plan.clashes_outside),
         ("problems (spans not edited)", plan.problems),
         ("rows no build saw a declaration for (check by hand: #if-ed out, misspelt, or not in --decls-in)",
@@ -857,20 +1001,20 @@ def report(args, rows, skipped, results, plan, compile_seconds, total_seconds):
         ("uses outside --root, left alone", [f"{file}: {n}" for file, n in sorted(plan.outside.items())]),
     ]
     sections = [(f"\n== {title}: {len(items)}", items) for title, items in sections if items]
-    lines = [summary]
+    lines = [summary, check.verdict]
     for title, items in sections:
         lines.append(title)
         lines.extend("  " + item for item in items)
     full = "\n".join(lines) + "\n"
     if args.report:
         write_text(args.report, full)
-        print("\n".join([summary] + [title for title, _ in sections]) + f"\n(full report: {args.report})")
+        print("\n".join([summary, check.verdict] + [title for title, _ in sections]) + f"\n(full report: {args.report})")
     else:
         print(full)
 
     diff = []
     for file in sorted(plan.new_text):
-        old = Source.get(file).data.decode("utf-8", "replace").splitlines(keepends=True)
+        old = sources.get(file).data.decode("utf-8", "replace").splitlines(keepends=True)
         new = plan.new_text[file].decode("utf-8", "replace").splitlines(keepends=True)
         diff.extend(difflib.unified_diff(old, new, file, file))
     if args.diff:
@@ -895,41 +1039,6 @@ def write_files(new_text):
         for new, _ in staged:
             if os.path.exists(new):
                 os.remove(new)
-    Source.forget()
-
-
-def verify(before, edits, names_file, tmp, jobs):
-    """Recompiles every build that compiled and checks that each identifier binds to the same declaration
-    as before, with columns moved by the edits on its line. Exits if not."""
-    shifts = collections.defaultdict(list)      # (file, line) -> [(col, how much longer the text there got)]
-    for at, edit in edits.items():
-        shifts[(at.file, at.line)].append((at.col, len(edit.new) - len(edit.old)))
-
-    def moved(at):
-        return at._replace(col=at.col + sum(longer for col, longer in shifts.get((at.file, at.line), ()) if col < at.col))
-
-    def bindings(result):
-        return {(use.at, use.decl) for use in result.uses}
-
-    before = [result for result in before if result.ok]
-    after = compile_all([result.build for result in before], names_file, tmp, jobs)
-    failed = [result for result in after if not result.ok]
-    for result in failed:
-        warn(f"VERIFY FAILED: {result.build.label}\n  {first_error(result.log)}")
-    changed, checked = set(), 0
-    for was, now in zip(before, after):
-        want = {(moved(at), moved(decl)) for at, decl in bindings(was)}
-        checked += len(want)
-        if now.ok:
-            got = bindings(now)
-            changed.update(f"{'lost' if binding in want else 'new '} {binding[0]} -> {binding[1]}" for binding in want ^ got)
-    for line in sorted(changed)[:40]:
-        warn("BINDING CHANGED: " + line)
-    if failed or changed:
-        warn(f"verify: {len(failed)} builds fail, {len(changed)} bindings changed")
-        sys.exit(EXIT_VERIFY_FAILED)
-    print(f"verify: all {len(before)} builds that compiled before still compile, and every identifier binds as before "
-          f"({checked} bindings checked)")
 
 
 class Parser(argparse.ArgumentParser):
@@ -947,8 +1056,8 @@ def make_parser():
     add("--skip", action="append", default=[], help="never edit or scan files under these dirs, even inside a --root")
     add("--decls-in", action="append", default=[], help="only declarations in files under these dirs are renamed (default: the roots)")
     add("--write", action="store_true", help="rewrite the files (default: dry run)")
-    add("--force", action="store_true", help="write even when there are clashes")
-    add("--no-verify", action="store_true", help="after --write, don't recompile every build")
+    add("--force", action="store_true", help="write even when verify fails or there are clashes")
+    add("--no-verify", action="store_true", help="don't compile the renamed program to check it")
     add("--allow-fail", action="store_true", help="go on when a build fails to compile (its bindings so far still count)")
     add("--report", default="", help="write the full report here (default: printed)")
     add("--diff", default="", help="write the diff here instead of printing it")
@@ -967,13 +1076,13 @@ def main():
     area = Area(roots, [real(d) for d in args.decls_in] or roots, [real(d) for d in args.skip])
 
     with tempfile.TemporaryDirectory(prefix="jai-rename-", ignore_cleanup_errors=True) as tmp:
-        tmp = real(tmp)
-        names_file = os.path.join(tmp, "names.txt")
-        write_text(names_file, "\n".join(sorted({row.name for row in rows} | {row.new_name for row in rows})) + "\n")
+        session = Session(real(tmp), os.path.join(real(tmp), "names.txt"), args.j)
+        write_text(session.names_file, "\n".join(sorted({row.name for row in rows} | {row.new_name for row in rows})) + "\n")
         for build in builds:
-            build.make_shims(tmp)
+            build.make_shims(session.tmp)
+        sources = Sources()
         compile_started = time.time()
-        results = compile_all(builds, names_file, tmp, args.j)
+        results = compile_all(builds, sources, session)
         compile_seconds = time.time() - compile_started
         failed = [result for result in results if not result.ok]
         for result in failed:
@@ -982,17 +1091,22 @@ def main():
             warn("(fix the builds, drop them, or pass --allow-fail)")
             sys.exit(EXIT_BUILD_FAILED)
 
-        plan = make_plan(rows, results, area, tmp)
-        report(args, rows, skipped, results, plan, compile_seconds, time.time() - started)
+        plan = make_plan(rows, results, area, sources, session.tmp)
+        if args.no_verify:
+            check = Check(False, "verify: not done (--no-verify)", [])
+        else:
+            check = verify(results, plan, sources, session)
+        report(args, rows, skipped, results, plan, check, sources, compile_seconds, time.time() - started)
         if not args.write:
             return
-        if plan.clashes and not args.force:
+        if check.failures and not args.force:
+            warn("NOT WRITTEN: the renamed program fails verify, above (fix what it says, or --force).")
+            sys.exit(EXIT_VERIFY_FAILED)
+        if plan.clashes and not check.ran and not args.force:
             warn("NOT WRITTEN: clashes above (fix the table, or --force).")
             sys.exit(EXIT_CLASHES)
         write_files(plan.new_text)
-        print(f"\nwrote {len(plan.new_text)} files")
-        if not args.no_verify:
-            verify(results, plan.edits, names_file, tmp, args.j)
+        print(f"\nwrote {len(plan.new_text)} files" + (", though verify failed (--force)" if check.failures else ""))
 
 
 if __name__ == "__main__":
