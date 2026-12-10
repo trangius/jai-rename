@@ -1,0 +1,35 @@
+$ jai-rename.py --table bad.tsv --build main.jai -import_dir mod
+jai-rename: 1 builds compiled in Ns (total Ns); 1 rows, 1 declarations, 2 spans in 2 files (0 of them in literals nested in literals, resolved by the collector)
+
+== table rows skipped: 7
+  line 2: point_t.x	kind_t.px (the new name is not in point_t: a rename can't move a declaration)
+  line 3: text(size)	point_t.size (the new name is not in text: a rename can't move a declaration)
+  line 4: twice	double_it	function (unknown kind function)
+  line 5: with_twice	with_twice (same name)
+  line 6: kind_t.RED	9lives (not a name)
+  line 7: lonely (needs old<TAB>new)
+  line 8: GREEN	OLIVE	theme_color (kind theme_color is not a code name)
+
+--- proto/main.jai
++++ proto/main.jai
+@@ -5,7 +5,7 @@
+ main :: () {
+     a := lib.text("hi", size = 3);
+     b := text(4);
+-    p := lib.point_t.{x = 1, y = 2};
++    p := lib.point_t.{x = 1, py = 2};
+     q: point_t;
+     q.x = 5; q.label = "x";
+     k := lib.kind_t.RED;
+--- proto/mod/Lib/module.jai
++++ proto/mod/Lib/module.jai
+@@ -2,7 +2,7 @@
+ #import "Basic";
+ text :: (s: string, size := 12) -> int { return s.count + size; }
+ text :: (n: int) -> int { return n; }
+-point_t :: struct { x, y: int; label: string; }
++point_t :: struct { x, py: int; label: string; }
+ kind_t :: enum { RED; GREEN; }
+ twice :: (v: $T) -> T { return v + v; }
+ with_twice :: (body: Code) #expand { #insert body; #insert body; }
+-- exit 0

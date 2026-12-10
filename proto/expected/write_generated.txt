@@ -1,0 +1,113 @@
+$ jai-rename.py --table t.tsv --build main.jai -import_dir mod --write
+jai-rename: 1 builds compiled in Ns (total Ns); 11 rows, 11 declarations, 40 spans in 2 files (0 of them in literals nested in literals, resolved by the collector)
+
+== rows no build saw a declaration for (check by hand: #if-ed out, misspelt, or not in --decls-in): 1
+  line 9: fancy -> fancier
+
+== rows naming several declarations (overloads, or one per #if branch), all renamed: 1
+  text -> label_text: module.jai:3, module.jai:4
+
+== warnings: 1
+  add_point -> helper: helper is also a global of another module or the program at proto/main.jai:4 (proc)
+
+== uses inside #insert-generated code (fix the generator by hand): 2
+  proto/main.jai:24: #insert-generated code uses text
+  proto/main.jai:25: #insert-generated code uses text
+
+== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 11
+  proto/mod/Lib/module.jai:10:13: fancy: #if FANCY { fancy :: () -> int { return text("fancy"); } }
+  proto/mod/Lib/module.jai:10:41: text: #if FANCY { fancy :: () -> int { return text("fancy"); } }
+  proto/nest.jai:2:15: x: R :: struct { x, w: float; }
+  proto/nest.jai:6:22: x: h := H.{box=.{lb.x+lb.w, 2}, n=1};
+  proto/nest.jai:13:54: x: f2 :: (lb: R) -> S2 { return .{k=.NONE, r=.{lb.w, lb.x}}; }
+  proto/ov.jai:6:5: x: x := label(1, true) + label(2, 1.0) + label("s");
+  proto/ov.jai:7:18: x: print("%\n", x);
+  proto/scope.jai:6:15: x: R :: struct { x, w: float; }
+  proto/scope.jai:41:23: x: h: H = {box = {lb.x + lb.w, 2}, n = 1};
+  proto/scope.jai:42:34: x: hs: [] H = [{box = {lb.w, lb.x}, n = 2}];
+  proto/scope.jai:43:23: x: return {box = {lb.x, lb.w}, n = hs.count};
+
+== old names in comments and strings (never edited): 6
+  proto/main.jai:10: x in a string: q.x = 5; q.label = "x";
+  proto/main.jai:24: text in a string: #insert "g := text(9);";
+  proto/main.jai:25: text in a string: #insert -> string { return "h := text(8);"; };
+  proto/main.jai:4: text in a comment: helper :: (text: int) -> int { return text + 1; }   // param text hides lib.text
+  proto/mod/Lib/module.jai:10: fancy in a string: #if FANCY { fancy :: () -> int { return text("fancy"); } }
+  proto/mod/Lib/module.jai:11: plain in a string: else      { plain :: () -> int { return text("plain"); } }
+
+
+wrote 2 files
+-- stderr
+VERIFY FAILED: main.jai -import_dir mod
+  GENERATED/.added_strings_w3.jai:6,6: Error: Undeclared identifier 'text'.
+verify: 1 builds fail, 0 bindings changed
+-- exit 3
+-- written
+--- main.jai
++++ main.jai
+@@ -3,27 +3,27 @@
+ #import "Lib";
+ helper :: (text: int) -> int { return text + 1; }   // param text hides lib.text
+ main :: () {
+-    a := lib.text("hi", size = 3);
+-    b := text(4);
+-    p := lib.point_t.{x = 1, y = 2};
+-    q: point_t;
+-    q.x = 5; q.label = "x";
+-    k := lib.kind_t.RED;
+-    k2: kind_t = .GREEN;
+-    if k2 == .RED print("red\n");
+-    t := twice(3) + lib.twice(2.0);
++    a := lib.label_text("hi", pt = 3);
++    b := label_text(4);
++    p := lib.pt_t.{px = 1, y = 2};
++    q: pt_t;
++    q.px = 5; q.label = "x";
++    k := lib.color_t.CRIMSON;
++    k2: color_t = .GREEN;
++    if k2 == .CRIMSON print("red\n");
++    t := double_it(3) + lib.double_it(2.0);
+     n := 0;
+-    with_twice(#code { n += text(1); });
+-    f := cast(point_t) p;
++    repeat2(#code { n += label_text(1); });
++    f := cast(pt_t) p;
+     using p;
+-    x += 1;
+-    r := add_point(p, q);
+-    print("% % % % % % %\n", a, b, p, q, k, t, n, f.x, helper(1), r);
++    px += 1;
++    r := helper(p, q);
++    print("% % % % % % %\n", a, b, p, q, k, t, n, f.px, helper(1), r);
+ }
+ gen :: () -> int {
+     #insert "g := text(9);";
+     #insert -> string { return "h := text(8);"; };
+     return g + h;
+ }
+-tick :: () #expand { `ticked := text(2); }
++tick :: () #expand { `ticked := label_text(2); }
+ use_tick :: () -> int { tick(); return ticked; }
+-- written
+--- mod/Lib/module.jai
++++ mod/Lib/module.jai
+@@ -1,11 +1,11 @@
+ #module_parameters(FANCY := false);
+ #import "Basic";
+-text :: (s: string, size := 12) -> int { return s.count + size; }
+-text :: (n: int) -> int { return n; }
+-point_t :: struct { x, y: int; label: string; }
+-kind_t :: enum { RED; GREEN; }
+-twice :: (v: $T) -> T { return v + v; }
+-with_twice :: (body: Code) #expand { #insert body; #insert body; }
+-add_point :: (p: point_t, q: point_t) -> point_t { r: point_t; r.x = p.x + q.x; return r; }
++label_text :: (s: string, pt := 12) -> int { return s.count + pt; }
++label_text :: (n: int) -> int { return n; }
++pt_t :: struct { px, y: int; label: string; }
++color_t :: enum { CRIMSON; GREEN; }
++double_it :: (v: $T) -> T { return v + v; }
++repeat2 :: (body: Code) #expand { #insert body; #insert body; }
++helper :: (p: pt_t, q: pt_t) -> pt_t { r: pt_t; r.px = p.px + q.px; return r; }
+ #if FANCY { fancy :: () -> int { return text("fancy"); } }
+-else      { plain :: () -> int { return text("plain"); } }
++else      { plainly :: () -> int { return label_text("plain"); } }

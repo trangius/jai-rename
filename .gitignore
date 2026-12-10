@@ -1,0 +1,12 @@
+# Jai compiler intermediates
+.build/
+
+# Compiled outputs from proto/
+proto/main
+proto/nest
+proto/ov
+proto/scope
+*.dSYM/
+*.exe
+*.pdb
+

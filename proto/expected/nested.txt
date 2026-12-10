@@ -1,0 +1,116 @@
+$ jai-rename.py --table t3.tsv --build nest.jai --build scope.jai
+jai-rename: 2 builds compiled in Ns (total Ns); 6 rows, 9 declarations, 33 spans in 2 files (12 of them in literals nested in literals, resolved by the collector)
+
+== rows naming several declarations (overloads, or one per #if branch), all renamed: 3
+  R.x -> R.left: nest.jai:2, scope.jai:6
+  R.w -> R.width: nest.jai:2, scope.jai:6
+  H.box -> H.rect: nest.jai:3, scope.jai:7
+
+== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 10
+  proto/main.jai:8:23: x: p := lib.point_t.{x = 1, y = 2};
+  proto/main.jai:10:7: x: q.x = 5; q.label = "x";
+  proto/main.jai:19:5: x: x += 1;
+  proto/main.jai:21:53: x: print("% % % % % % %\n", a, b, p, q, k, t, n, f.x, helper(1), r);
+  proto/mod/Lib/module.jai:5:21: x: point_t :: struct { x, y: int; label: string; }
+  proto/mod/Lib/module.jai:9:66: x: add_point :: (p: point_t, q: point_t) -> point_t { r: point_t; r.x = p.x + q.x; return r; }
+  proto/mod/Lib/module.jai:9:72: x: add_point :: (p: point_t, q: point_t) -> point_t { r: point_t; r.x = p.x + q.x; return r; }
+  proto/mod/Lib/module.jai:9:78: x: add_point :: (p: point_t, q: point_t) -> point_t { r: point_t; r.x = p.x + q.x; return r; }
+  proto/ov.jai:6:5: x: x := label(1, true) + label(2, 1.0) + label("s");
+  proto/ov.jai:7:18: x: print("%\n", x);
+
+== old names in comments and strings (never edited): 1
+  proto/main.jai:10: x in a string: q.x = 5; q.label = "x";
+
+--- proto/nest.jai
++++ proto/nest.jai
+@@ -1,13 +1,13 @@
+ #import "Basic";
+-R :: struct { x, w: float; }
+-H :: struct { box: R; pos: [2] float; n: int; }
++R :: struct { left, width: float; }
++H :: struct { rect: R; pos: [2] float; n: int; }
+ main :: () {
+     lb: R;
+-    h := H.{box=.{lb.x+lb.w, 2}, n=1};
+-    a := H.[.{n=2, pos=.[lb.w, 1]}];
++    h := H.{rect=.{lb.left+lb.width, 2}, n=1};
++    a := H.[.{n=2, pos=.[lb.width, 1]}];
+     for w: int.[1,2] print("%\n", w);
+     print("% %\n", h, a);
+ }
+ K :: enum { NONE; ONE; }
+ S2 :: struct { k: K; r: R; }
+-f2 :: (lb: R) -> S2 { return .{k=.NONE, r=.{lb.w, lb.x}}; }
++f2 :: (lb: R) -> S2 { return .{k=.NONE, r=.{lb.width, lb.left}}; }
+--- proto/scope.jai
++++ proto/scope.jai
+@@ -1,15 +1,15 @@
+ // Jai 0.3: first-class Scope, #scope_bind, new-style for_expansion, `using Macro()`, defer,scope, dot-less literals.
+ #import "Basic";
+ 
+-counter := 3;                         // global; Beta reads it through a Scope
+-total   :: 10;                        // global; a macro's `using` brings in a local of this name
+-R :: struct { x, w: float; }
+-H :: struct { box: R; n: int; }
+-bag_t :: struct { items: [4] int; }
++count2 := 3;                         // global; Beta reads it through a Scope
++total2   :: 10;                        // global; a macro's `using` brings in a local of this name
++R :: struct { left, width: float; }
++H :: struct { rect: R; n: int; }
++bag_t :: struct { elems: [4] int; }
+ 
+ for_expansion :: (b: *bag_t, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand {
+-    for i: 0..b.items.count-1 {
+-        it := b.items[i];
++    for i: 0..b.elems.count-1 {
++        it := b.elems[i];
+         it_index := i;
+         #scope_bind(iterators)(it, it_index);
+         #insert,scope(body_scope) body;
+@@ -21,7 +21,7 @@
+     Beta(c1);
+ }
+ Beta :: (c1: Scope, c2 := #scope_caller) #expand {
+-    print("% %\n", c1.counter, c2.counter);
++    print("% %\n", c1.count2, c2.counter);
+ }
+ 
+ Totals :: () -> Scope #expand {
+@@ -32,28 +32,28 @@
+ }
+ 
+ Later :: (cs := #scope_caller) #expand {
+-    defer,scope(cs) print("done %\n", counter);
++    defer,scope(cs) print("done %\n", count2);
+ }
+ 
+-Bail :: () #expand { if counter > 100  return,invoker; }
++Bail :: () #expand { if count2 > 100  return,invoker; }
+ 
+ nested :: (lb: R) -> H {
+-    h: H = {box = {lb.x + lb.w, 2}, n = 1};
+-    hs: [] H = [{box = {lb.w, lb.x}, n = 2}];
+-    return {box = {lb.x, lb.w}, n = hs.count};
++    h: H = {rect = {lb.left + lb.width, 2}, n = 1};
++    hs: [] H = [{rect = {lb.width, lb.left}, n = 2}];
++    return {rect = {lb.left, lb.width}, n = hs.count};
+ }
+ 
+ main :: () {
+     Alpha();
+     Later();
+     Bail();
+-    where :: #scope_ident(counter);
+-    print("%\n", where.counter + total);
++    where :: #scope_ident(count2);
++    print("%\n", where.count2 + total2);
+     {
+         using Totals();
+         print("%\n", total);          // the macro's local, not the global
+     }
+     bag: bag_t;
+-    for entry: bag  print("% %\n", entry, counter);
++    for entry: bag  print("% %\n", entry, count2);
+     print("%\n", nested({1, 2}));
+ }
+-- exit 0

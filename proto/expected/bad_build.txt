@@ -1,0 +1,4 @@
+$ jai-rename.py --table t.tsv --build main.jai -import_dir mod -import
+-- stderr
+jai-rename: build 'main.jai -import_dir mod -import': unknown option -import
+-- exit 64

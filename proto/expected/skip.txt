@@ -1,0 +1,34 @@
+$ jai-rename.py --table t.tsv --build main.jai -import_dir mod --root . --skip mod
+jai-rename: 1 builds compiled in Ns (total Ns); 11 rows, 0 declarations, 0 spans in 0 files (0 of them in literals nested in literals, resolved by the collector)
+
+== rows no build saw a declaration for (check by hand: #if-ed out, misspelt, or not in --decls-in): 11
+  line 1: text -> label_text
+  line 2: point_t.x -> point_t.px
+  line 3: point_t -> pt_t
+  line 4: kind_t.RED -> kind_t.CRIMSON
+  line 5: twice -> double_it
+  line 6: with_twice -> repeat2
+  line 7: text(size) -> text(pt) (param)
+  line 8: plain -> plainly
+  line 9: fancy -> fancier
+  line 10: add_point -> helper
+  line 11: kind_t -> color_t (enum)
+
+== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 9
+  proto/nest.jai:2:15: x: R :: struct { x, w: float; }
+  proto/nest.jai:6:22: x: h := H.{box=.{lb.x+lb.w, 2}, n=1};
+  proto/nest.jai:13:54: x: f2 :: (lb: R) -> S2 { return .{k=.NONE, r=.{lb.w, lb.x}}; }
+  proto/ov.jai:6:5: x: x := label(1, true) + label(2, 1.0) + label("s");
+  proto/ov.jai:7:18: x: print("%\n", x);
+  proto/scope.jai:6:15: x: R :: struct { x, w: float; }
+  proto/scope.jai:41:23: x: h: H = {box = {lb.x + lb.w, 2}, n = 1};
+  proto/scope.jai:42:34: x: hs: [] H = [{box = {lb.w, lb.x}, n = 2}];
+  proto/scope.jai:43:23: x: return {box = {lb.x, lb.w}, n = hs.count};
+
+== old names in comments and strings (never edited): 4
+  proto/main.jai:10: x in a string: q.x = 5; q.label = "x";
+  proto/main.jai:24: text in a string: #insert "g := text(9);";
+  proto/main.jai:25: text in a string: #insert -> string { return "h := text(8);"; };
+  proto/main.jai:4: text in a comment: helper :: (text: int) -> int { return text + 1; }   // param text hides lib.text
+
+-- exit 0

@@ -1,0 +1,9 @@
+# Rows the table reader must refuse, and one it accepts (a bare new name for a member).
+point_t.x	kind_t.px
+text(size)	point_t.size
+twice	double_it	function
+with_twice	with_twice
+kind_t.RED	9lives
+lonely
+GREEN	OLIVE	theme_color
+point_t.y	py

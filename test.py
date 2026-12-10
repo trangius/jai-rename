@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Runs jai-rename.py on the programs in proto/ and compares what it prints with proto/expected/.
+
+    test.py [CASE]..      run the cases (default: all); exit 1 if one differs
+    test.py --update      rewrite proto/expected/ from this run; read `git diff` before keeping it
+
+Each case runs in a fresh copy of proto/, so --write cases change nothing here. Needs `jai` on the PATH.
+"""
+import difflib
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+TOOL = os.path.join(HERE, "jai-rename.py")
+PROTO = os.path.join(HERE, "proto")
+EXPECTED = os.path.join(PROTO, "expected")
+
+MAIN = "main.jai -import_dir mod"
+CASES = {   # name -> the arguments, run inside the copy of proto/
+    "main":            ["--table", "t.tsv", "--build", MAIN],
+    "clashes":         ["--table", "t2.tsv", "--build", MAIN, "--build", MAIN + " -param Lib.FANCY=true"],
+    "nested":          ["--table", "t3.tsv", "--build", "nest.jai", "--build", "scope.jai"],
+    "overloads":       ["--table", "t4.tsv", "--build", "ov.jai"],
+    "glob":            ["--table", "t.tsv", "--build", "*.jai -import_dir mod"],
+    "root":            ["--table", "t.tsv", "--build", MAIN, "--root", "mod"],
+    "skip":            ["--table", "t.tsv", "--build", MAIN, "--root", ".", "--skip", "mod"],
+    "report_file":     ["--table", "t4.tsv", "--build", "ov.jai", "--report", "report.txt", "--diff", "rename.diff"],
+    "bad_rows":        ["--table", "bad.tsv", "--build", MAIN],
+    "bad_os":          ["--table", "t.tsv", "--build", MAIN + " -os linux"],
+    "bad_build":       ["--table", "t.tsv", "--build", MAIN + " -import"],
+    "write":           ["--table", "t3.tsv", "--build", "nest.jai", "--build", "scope.jai", "--write"],
+    "write_clashes":   ["--table", "t2.tsv", "--build", MAIN, "--write"],
+    "write_generated": ["--table", "t.tsv", "--build", MAIN, "--write"],   # verify fails: #insert text isn't renamed
+}
+
+
+def jai_files(root):
+    found = {}
+    for folder, _, names in os.walk(root):
+        for name in names:
+            if name.endswith(".jai"):
+                path = os.path.join(folder, name)
+                with open(path, encoding="utf-8") as f:
+                    found[os.path.relpath(path, root)] = f.read().splitlines(keepends=True)
+    return found
+
+
+def run(name):
+    """What the case prints, its exit status and the files it changed, with paths and times made the same
+    on every run."""
+    with tempfile.TemporaryDirectory(prefix="jai-rename-test-") as tmp:
+        work = os.path.join(os.path.realpath(tmp), "proto")
+        shutil.copytree(PROTO, work, ignore=shutil.ignore_patterns("expected", ".build", "*.dSYM"))
+        before = jai_files(work)
+        done = subprocess.run([sys.executable, TOOL] + CASES[name], cwd=work, capture_output=True, text=True)
+        text = f"$ jai-rename.py {' '.join(CASES[name])}\n{done.stdout}"
+        if done.stderr:
+            text += f"-- stderr\n{done.stderr}"
+        text += f"-- exit {done.returncode}\n"
+        after = jai_files(work)
+        for file in sorted(before):
+            if before[file] != after[file]:
+                text += "-- written\n" + "".join(difflib.unified_diff(before[file], after[file], file, file))
+    text = text.replace(work, "proto").replace(HERE, ".")
+    text = re.sub(r"compiled in [0-9.]+s \(total [0-9.]+s\)", "compiled in Ns (total Ns)", text)
+    text = re.sub(r"\S*/jai-rename-\w+/build\w+/gen/", "GENERATED/", text)
+    text = re.sub(r"(collect\.jai):\d+,\d+", r"\1:LINE", text)
+    return text
+
+
+def check_readme():
+    """Every option of the tool must be in README.md."""
+    sys.dont_write_bytecode = True      # no __pycache__ beside the tool
+    spec = importlib.util.spec_from_file_location("jai_rename", TOOL)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    with open(os.path.join(HERE, "README.md"), encoding="utf-8") as f:
+        readme = f.read()
+    options = set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*|-j)\b", tool.make_parser().format_help())) - {"--help"}
+    return sorted(option for option in options if f"`{option}`" not in readme)
+
+
+def main():
+    update = "--update" in sys.argv[1:]
+    names = [arg for arg in sys.argv[1:] if arg != "--update"] or list(CASES)
+    unknown = [name for name in names if name not in CASES]
+    if unknown:
+        sys.exit(f"no such case: {' '.join(unknown)} (there are: {' '.join(CASES)})")
+    failed = []
+    for name in names:
+        path = os.path.join(EXPECTED, name + ".txt")
+        got = run(name)
+        if update:
+            os.makedirs(EXPECTED, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(got)
+            print(f"wrote {name}")
+            continue
+        want = ""
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                want = f.read()
+        if got == want:
+            print(f"ok    {name}")
+        else:
+            failed.append(name)
+            print(f"FAIL  {name}")
+            sys.stdout.writelines(difflib.unified_diff(want.splitlines(keepends=True), got.splitlines(keepends=True),
+                                                       "expected", "got"))
+    undocumented = check_readme()
+    if undocumented:
+        failed.append("readme")
+        print(f"FAIL  README.md doesn't mention: {' '.join(undocumented)}")
+    else:
+        print("ok    README.md mentions every option")
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

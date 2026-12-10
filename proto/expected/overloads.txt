@@ -1,0 +1,25 @@
+$ jai-rename.py --table t4.tsv --build ov.jai
+jai-rename: 1 builds compiled in Ns (total Ns); 1 rows, 2 declarations, 4 spans in 1 files (0 of them in literals nested in literals, resolved by the collector)
+
+== rows naming several declarations (overloads, or one per #if branch), all renamed: 1
+  label -> caption: ov.jai:2, ov.jai:3
+
+== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 2
+  proto/main.jai:10:16: label: q.x = 5; q.label = "x";
+  proto/mod/Lib/module.jai:5:32: label: point_t :: struct { x, y: int; label: string; }
+
+--- proto/ov.jai
++++ proto/ov.jai
+@@ -1,8 +1,8 @@
+ #import "Basic";
+-label :: (a: int, dim: bool) -> int { return a; }
+-label :: (a: string) -> int { return 1; }
++caption :: (a: int, dim: bool) -> int { return a; }
++caption :: (a: string) -> int { return 1; }
+ main :: () {
+     label :: (a: int, b: float) -> int { return 2; }
+-    x := label(1, true) + label(2, 1.0) + label("s");
++    x := caption(1, true) + label(2, 1.0) + caption("s");
+     print("%\n", x);
+ }
+-- exit 0

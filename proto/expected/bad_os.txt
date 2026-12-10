@@ -1,0 +1,6 @@
+$ jai-rename.py --table t.tsv --build main.jai -import_dir mod -os linux
+-- stderr
+BUILD FAILED: main.jai -import_dir mod -os linux
+  ./collect.jai:LINE: Error: collect.jai: unknown os linux
+(fix the builds, drop them, or pass --allow-fail)
+-- exit 2

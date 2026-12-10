@@ -1,0 +1,95 @@
+$ jai-rename.py --table t2.tsv --build main.jai -import_dir mod --build main.jai -import_dir mod -param Lib.FANCY=true
+jai-rename: 2 builds compiled in Ns (total Ns); 3 rows, 4 declarations, 17 spans in 2 files (0 of them in literals nested in literals, resolved by the collector)
+
+== CLASHES (block --write): 3
+  point_t.x -> point_t.y: the use at proto/main.jai:19:5 would bind to the using of y at proto/main.jai:18
+  point_t.x -> point_t.y: y already declared in the same scope at proto/mod/Lib/module.jai:5 (field)
+  text -> n: the use at proto/main.jai:16:29 would bind to the local n at proto/main.jai:15
+
+== rows naming several declarations (overloads, or one per #if branch), all renamed: 1
+  text -> n: module.jai:3, module.jai:4
+
+== warnings: 1
+  plain -> fancy: fancy already declared in the same scope at proto/mod/Lib/module.jai:10 (proc) - becomes an overload
+
+== uses inside #insert-generated code (fix the generator by hand): 2
+  proto/main.jai:24: #insert-generated code uses text
+  proto/main.jai:25: #insert-generated code uses text
+
+== old names the compiler never bound in any build (#if-ed out, uncalled polymorph, or another name): check by hand: 9
+  proto/nest.jai:2:15: x: R :: struct { x, w: float; }
+  proto/nest.jai:6:22: x: h := H.{box=.{lb.x+lb.w, 2}, n=1};
+  proto/nest.jai:13:54: x: f2 :: (lb: R) -> S2 { return .{k=.NONE, r=.{lb.w, lb.x}}; }
+  proto/ov.jai:6:5: x: x := label(1, true) + label(2, 1.0) + label("s");
+  proto/ov.jai:7:18: x: print("%\n", x);
+  proto/scope.jai:6:15: x: R :: struct { x, w: float; }
+  proto/scope.jai:41:23: x: h: H = {box = {lb.x + lb.w, 2}, n = 1};
+  proto/scope.jai:42:34: x: hs: [] H = [{box = {lb.w, lb.x}, n = 2}];
+  proto/scope.jai:43:23: x: return {box = {lb.x, lb.w}, n = hs.count};
+
+== old names in comments and strings (never edited): 5
+  proto/main.jai:10: x in a string: q.x = 5; q.label = "x";
+  proto/main.jai:24: text in a string: #insert "g := text(9);";
+  proto/main.jai:25: text in a string: #insert -> string { return "h := text(8);"; };
+  proto/main.jai:4: text in a comment: helper :: (text: int) -> int { return text + 1; }   // param text hides lib.text
+  proto/mod/Lib/module.jai:11: plain in a string: else      { plain :: () -> int { return text("plain"); } }
+
+--- proto/main.jai
++++ proto/main.jai
+@@ -3,27 +3,27 @@
+ #import "Lib";
+ helper :: (text: int) -> int { return text + 1; }   // param text hides lib.text
+ main :: () {
+-    a := lib.text("hi", size = 3);
+-    b := text(4);
+-    p := lib.point_t.{x = 1, y = 2};
++    a := lib.n("hi", size = 3);
++    b := n(4);
++    p := lib.point_t.{y = 1, y = 2};
+     q: point_t;
+-    q.x = 5; q.label = "x";
++    q.y = 5; q.label = "x";
+     k := lib.kind_t.RED;
+     k2: kind_t = .GREEN;
+     if k2 == .RED print("red\n");
+     t := twice(3) + lib.twice(2.0);
+     n := 0;
+-    with_twice(#code { n += text(1); });
++    with_twice(#code { n += n(1); });
+     f := cast(point_t) p;
+     using p;
+-    x += 1;
++    y += 1;
+     r := add_point(p, q);
+-    print("% % % % % % %\n", a, b, p, q, k, t, n, f.x, helper(1), r);
++    print("% % % % % % %\n", a, b, p, q, k, t, n, f.y, helper(1), r);
+ }
+ gen :: () -> int {
+     #insert "g := text(9);";
+     #insert -> string { return "h := text(8);"; };
+     return g + h;
+ }
+-tick :: () #expand { `ticked := text(2); }
++tick :: () #expand { `ticked := n(2); }
+ use_tick :: () -> int { tick(); return ticked; }
+--- proto/mod/Lib/module.jai
++++ proto/mod/Lib/module.jai
+@@ -1,11 +1,11 @@
+ #module_parameters(FANCY := false);
+ #import "Basic";
+-text :: (s: string, size := 12) -> int { return s.count + size; }
+-text :: (n: int) -> int { return n; }
+-point_t :: struct { x, y: int; label: string; }
++n :: (s: string, size := 12) -> int { return s.count + size; }
++n :: (n: int) -> int { return n; }
++point_t :: struct { y, y: int; label: string; }
+ kind_t :: enum { RED; GREEN; }
+ twice :: (v: $T) -> T { return v + v; }
+ with_twice :: (body: Code) #expand { #insert body; #insert body; }
+-add_point :: (p: point_t, q: point_t) -> point_t { r: point_t; r.x = p.x + q.x; return r; }
+-#if FANCY { fancy :: () -> int { return text("fancy"); } }
+-else      { plain :: () -> int { return text("plain"); } }
++add_point :: (p: point_t, q: point_t) -> point_t { r: point_t; r.y = p.y + q.y; return r; }
++#if FANCY { fancy :: () -> int { return n("fancy"); } }
++else      { fancy :: () -> int { return n("plain"); } }
+-- exit 0

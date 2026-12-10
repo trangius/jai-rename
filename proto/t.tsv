@@ -1,0 +1,11 @@
+text	label_text
+point_t.x	point_t.px
+point_t	pt_t
+kind_t.RED	kind_t.CRIMSON
+twice	double_it
+with_twice	repeat2
+text(size)	text(pt)
+plain	plainly
+fancy	fancier
+add_point	helper
+kind_t	color_t	enum
