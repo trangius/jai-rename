@@ -3,7 +3,7 @@ jai-rename: 1 build compiled in Ns (Ns in all). 11 rows for 0 declarations: 0 fi
 verify: not done: nothing to rename
 
 == rows that rename nothing: 11
-  line 1: text -> label_text: declared under --skip, at proto/mod/Lib/module.jai:3 and in 1 more places
+  line 1: text -> label_text: declared under --skip, at proto/mod/Lib/module.jai:3 and in 1 more place
   line 2: point_t.x -> point_t.px: declared under --skip, at proto/mod/Lib/module.jai:5
   line 3: point_t -> pt_t: declared under --skip, at proto/mod/Lib/module.jai:5
   line 4: kind_t.RED -> kind_t.CRIMSON: declared under --skip, at proto/mod/Lib/module.jai:6

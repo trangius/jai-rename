@@ -1,0 +1,76 @@
+$ jai-rename.py --table rows.tsv --module Kit/theme --build app/app.jai -import_dir mod --root . --write
+jai-rename: 1 build compiled in Ns (Ns in all). 1 row for 1 declaration, 1 new module: 5 files would change (5 names).
+verify: 1 build compiled with the changes; every name still means what it meant (5 uses checked)
+
+== new modules: 1
+  theme = "Kit/theme" (proto/sibling/mod/Kit/theme): 2 files, 3 globals; `theme.` goes before 2 uses outside it; imported from 2 programs and modules
+
+== names a new module uses from the module it leaves (it must import that module: move the names, or the code that uses them, when you can): 2
+  theme uses kit_scale (proc, proto/sibling/mod/Kit/kit.jai:1) in 1 place, first proto/sibling/mod/Kit/theme/theme.jai:2
+  theme uses SPEED (module parameter, proto/sibling/mod/Kit/module.jai:1) in 1 place, first proto/sibling/mod/Kit/theme/module.jai:5
+
+== warnings: 1
+  module theme imports Kit without parameters, and Kit has module parameters: a program that gives Kit parameters would get two Kits
+
+== old names in comments and strings (never edited): 2
+  proto/sibling/app/app.jai:9: theme_age in a comment: // theme_age is the theme's. The run puts an import above: its report names this line as it is afterwards.
+  proto/sibling/mod/Kit/kit.jai:3: theme_age in a comment: age := 1;       // no clash with theme_age, which is written theme.age here
+
+
+wrote 5 files
+-- exit 0
+-- written
+--- app/app.jai
++++ app/app.jai
+@@ -2,9 +2,10 @@
+ // clock by an import of its own, not through Kit (test.py, the sibling cases).
+ #import "Basic";
+ Kit :: #import "Kit";
++theme :: #import "Kit/theme";
+ clock :: #import "Kit/clock";
+ 
+ main :: () {
+     // theme_age is the theme's. The run puts an import above: its report names this line as it is afterwards.
+-    print("% % %\n", Kit.theme_age(), Kit.kit_age(), clock.now());
++    print("% % %\n", theme.age(), Kit.kit_age(), clock.now());
+ }
+-- written
+--- mod/Kit/kit.jai
++++ mod/Kit/kit.jai
+@@ -1,5 +1,5 @@
+ kit_scale :: () -> int { return ifx SPEED == .FAST then 2 else 1; }
+ kit_age :: () -> int {
+     age := 1;       // no clash with theme_age, which is written theme.age here
+-    return clock.now() + theme_age() + age;
++    return clock.now() + theme.age() + age;
+ }
+-- written
+--- mod/Kit/module.jai
++++ mod/Kit/module.jai
+@@ -4,8 +4,6 @@
+ }
+ #import "Basic";
+ clock :: #import "Kit/clock";
++theme :: #import "Kit/theme";
+ #load "kit.jai";
+ #if SPEED == .FAST  #load "fast.jai";       // a #load that does not start its line
+-#load "theme/theme.jai";
+-#if SPEED == .SLOW
+-    #load "theme/slow.jai";                 // under an #if that is written on the line above
+-- written
+--- mod/Kit/theme/module.jai
++++ mod/Kit/theme/module.jai
+@@ -0,0 +1,5 @@
++clock :: #import "Kit/clock";
++Kit :: #import "Kit";
++
++#load "theme.jai";
++#if Kit.SPEED == .SLOW  #load "slow.jai";
+-- written
+--- mod/Kit/theme/theme.jai
++++ mod/Kit/theme/theme.jai
+@@ -1,2 +1,2 @@
+-theme_age   :: () -> int { return clock.now() * 2; }    // clock is Kit's name for Kit/clock
+-theme_scale :: () -> int { return kit_scale(); }        // a name of Kit: the new module must import Kit
++age   :: () -> int { return clock.now() * 2; }    // clock is Kit's name for Kit/clock
++theme_scale :: () -> int { return Kit.kit_scale(); }        // a name of Kit: the new module must import Kit

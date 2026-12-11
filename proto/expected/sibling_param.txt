@@ -1,0 +1,12 @@
+$ jai-rename.py --module Kit/theme --build app/app.jai -import_dir mod --root . --build app/app.jai -import_dir mod -param Kit.SPEED=.FAST
+jai-rename: 2 builds compiled in Ns (Ns in all). Refused: nothing changes.
+verify: not done: the run is refused
+
+== REFUSED: the run can't do this, and writes nothing: 1
+  module theme can't be made: its files use names of Kit, so it would import Kit without parameters, and the build "app/app.jai -import_dir mod -param Kit.SPEED=.FAST" gives Kit a parameter: that program would get two Kits, each with its own globals. The names are listed below; move them first
+
+== names a new module uses from the module it leaves (it must import that module: move the names, or the code that uses them, when you can): 2
+  theme uses kit_scale (proc, proto/sibling/mod/Kit/kit.jai:1) in 1 place, first proto/sibling/mod/Kit/theme/theme.jai:2
+  theme uses SPEED (module parameter, proto/sibling/mod/Kit/module.jai:1) in 1 place, first proto/sibling/mod/Kit/module.jai:10
+
+-- exit 4

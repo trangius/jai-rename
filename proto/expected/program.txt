@@ -1,0 +1,19 @@
+$ jai-rename.py --table rows.tsv --build main.jai -import_dir mod --build main.jai -import_dir mod -param Lib/gfx.GPU=.GL --root .
+jai-rename: 2 builds compiled in Ns (Ns in all). 2 rows for 2 declarations: 2 files would change (4 names).
+verify: 2 builds compiled with the rename; every name still means what it meant (2 uses checked)
+
+--- proto/program/mod/Lib/gfx/gl.jai
++++ proto/program/mod/Lib/gfx/gl.jai
+@@ -1,2 +1,2 @@
+-backend_name :: () -> string { return gl_label(); }
+-gl_label :: () -> string { return "gl"; }
++backend_name :: () -> string { return gl_name(); }
++gl_name :: () -> string { return "gl"; }
+--- proto/program/mod/Lib/gfx/soft.jai
++++ proto/program/mod/Lib/gfx/soft.jai
+@@ -1,2 +1,2 @@
+-backend_name :: () -> string { return soft_label(); }
+-soft_label :: () -> string { return "soft"; }
++backend_name :: () -> string { return soft_name(); }
++soft_name :: () -> string { return "soft"; }
+-- exit 0

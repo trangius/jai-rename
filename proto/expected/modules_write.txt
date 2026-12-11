@@ -22,7 +22,7 @@ verify: 2 builds compiled with the changes; every name still means what it meant
   u: 1 place in 1 file
 
 == names of a new module in code no build compiled (left as they are: check by hand): 1
-  proto/modules/app/app.jai:15:44: draw_area: #if OS == .WINDOWS  print("% %\n", kit.draw_area(r), u.label);      // no build compiles this
+  proto/modules/app/app.jai:16:44: draw_area: #if OS == .WINDOWS  print("% %\n", kit.draw_area(r), u.label);      // no build compiles this
 
 
 wrote 7 files

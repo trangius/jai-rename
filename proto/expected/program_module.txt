@@ -1,0 +1,47 @@
+$ jai-rename.py --module Lib/gfx/text --build main.jai -import_dir mod --build main.jai -import_dir mod -param Lib/gfx.GPU=.GL --root . --write
+jai-rename: 2 builds compiled in Ns (Ns in all). 1 new module: 4 files would change (2 names).
+verify: 2 builds compiled with the changes; every name still means what it meant (4 uses checked)
+
+== new modules: 1
+  text = "Lib/gfx/text" (proto/program/mod/Lib/gfx/text): 1 file, 1 global; `text.` goes before 1 use outside it; imported from 1 program or module
+
+== names a new module uses from the module it leaves (it must import that module: move the names, or the code that uses them, when you can): 1
+  text uses GPU (program parameter, proto/program/mod/Lib/gfx/module.jai:1) in 1 place, first proto/program/mod/Lib/gfx/text/text.jai:1
+
+
+wrote 4 files
+-- exit 0
+-- written
+--- main.jai
++++ main.jai
+@@ -3,7 +3,8 @@
+ #import "Basic";
+ Lib :: #import "Lib";
+ gfx :: #import "Lib/gfx";
++text :: #import "Lib/gfx/text";
+ 
+ main :: () {
+-    print("% % %\n", gfx.backend_name(), gfx.text_width("abc"), Lib.lib_name());
++    print("% % %\n", gfx.backend_name(), text.text_width("abc"), Lib.lib_name());
+ }
+-- written
+--- mod/Lib/gfx/module.jai
++++ mod/Lib/gfx/module.jai
+@@ -5,4 +5,3 @@
+ 
+ #if GPU == .GL    #load "gl.jai";
+ #if GPU == .SOFT  #load "soft.jai";
+-#load "text/text.jai";
+-- written
+--- mod/Lib/gfx/text/module.jai
++++ mod/Lib/gfx/text/module.jai
+@@ -0,0 +1,3 @@
++gfx :: #import "Lib/gfx";
++
++#load "text.jai";
+-- written
+--- mod/Lib/gfx/text/text.jai
++++ mod/Lib/gfx/text/text.jai
+@@ -1 +1 @@
+-text_width :: (line: string) -> int { return line.count * (ifx GPU == .GL then 2 else 1); }     // GPU is gfx's
++text_width :: (line: string) -> int { return line.count * (ifx gfx.GPU == .GL then 2 else 1); }     // GPU is gfx's

@@ -6,13 +6,13 @@ verify: 2 builds compiled with the changes (made outside --root too, for this ch
   draw = "Kit/draw" (proto/modules/mod/Kit/draw): 3 files, 14 globals; `draw.` goes before 18 uses outside it; imported from 3 programs and modules
 
 == rows that rename nothing: 1
-  line 9: label_of -> label_for: declared outside --decls-in, at proto/modules/app/plain.jai:5
+  line 9: label_of -> label_for: declared outside --decls-in, at proto/modules/app/plain.jai:6
 
 == old names in code no build compiled (#if-ed out, an uncalled polymorph), or another thing of that name: check by hand: 1
   u: 1 place in 1 file
 
 == names of a new module in code no build compiled (left as they are: check by hand): 1
-  proto/modules/app/app.jai:15:44: draw_area: #if OS == .WINDOWS  print("% %\n", kit.draw_area(r), u.label);      // no build compiles this
+  proto/modules/app/app.jai:16:44: draw_area: #if OS == .WINDOWS  print("% %\n", kit.draw_area(r), u.label);      // no build compiles this
 
 == uses outside --root, left alone: 3
   proto/modules/mod/Kit/draw/frame.jai: 3

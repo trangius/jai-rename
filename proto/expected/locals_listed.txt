@@ -1,0 +1,49 @@
+$ jai-rename.py --table listed.tsv --build listed.jai
+jai-rename: 1 build compiled in Ns (Ns in all). 3 rows for 3 declarations: 1 file would change (15 names).
+verify: 1 build compiled with the rename; every name still means what it meant (12 uses checked)
+
+== old names in comments and strings (never edited): 1
+  proto/locals/listed.jai:6: spare in a string: SKIPPED :: string.["spare"];        // a list kept as strings is not code: it is reported, not edited
+
+--- proto/locals/listed.jai
++++ proto/locals/listed.jai
+@@ -2,30 +2,30 @@
+ // (test.py, the locals_listed case).
+ #import "Basic";
+ 
+-build_t :: struct { layout: int; texts: int; spare: int; }
++build_t :: struct { layout_tree: int; named_texts: int; the_rest: int; }
+ SKIPPED :: string.["spare"];        // a list kept as strings is not code: it is reported, not edited
+ 
+ ui_t :: struct {
+-    using,only(layout, texts) build: build_t;
++    using,only(layout_tree, named_texts) build: build_t;
+ }
+ rest_t :: struct {
+-    using,except(spare) build: build_t;
++    using,except(the_rest) build: build_t;
+ }
+ kept_t :: struct {
+     using,except SKIPPED build: build_t;
+ }
+ 
+-total :: (using,only(texts) b: *build_t) -> int { return texts; }
++total :: (using,only(named_texts) b: *build_t) -> int { return named_texts; }
+ 
+ main :: () {
+     ui: ui_t;
+-    ui.layout = 3;
++    ui.layout_tree = 3;
+     rest: rest_t;
+     kept: kept_t;
+     b: build_t;
+     {
+-        using,only(layout) b;
+-        layout = 4;
++        using,only(layout_tree) b;
++        layout_tree = 4;
+     }
+-    print("% % % % %\n", ui.layout, rest.texts, kept.layout, b.layout, total(*b));
++    print("% % % % %\n", ui.layout_tree, rest.named_texts, kept.layout_tree, b.layout_tree, total(*b));
+ }
+-- exit 0

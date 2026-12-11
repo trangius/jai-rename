@@ -120,15 +120,13 @@ verify: 1 build compiled with the changes; every name still means what it meant 
      kit_corner :: () -> int { return 0; }
 --- proto/modules/mod/Kit/module.jai
 +++ proto/modules/mod/Kit/module.jai
-@@ -2,10 +2,13 @@
+@@ -2,10 +2,11 @@
  #module_parameters (SCALE := 2);
  #import "Basic";
  #import "String";
 +#import "Math";
 +#import "Kit/draw";
-+#scope_module
 +draw :: #import "Kit/draw";
-+#scope_export
  #if OS != .PS5 {
      #import "Sort";
  }

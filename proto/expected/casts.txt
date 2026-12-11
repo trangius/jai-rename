@@ -1,0 +1,77 @@
+$ jai-rename.py --table rows.tsv --module Kit/pen --build app/app.jai -import_dir mod --root . --write
+jai-rename: 1 build compiled in Ns (Ns in all). 2 rows for 2 declarations, 1 new module: 5 files would change (16 names).
+verify: 1 build compiled with the changes; every name still means what it meant (14 uses checked)
+
+== new modules: 1
+  pen = "Kit/pen" (proto/casts/mod/Kit/pen): 1 file, 1 global; `pen.` goes before 2 uses outside it; imported from 2 programs and modules
+
+== old names in comments and strings (never edited): 2
+  proto/casts/app/app.jai:1: plat in a comment: // Kit names its module Kit/plat as `plat`. Where the compiler casts `plat.name` by itself, it hands over the
+  proto/casts/mod/Kit/module.jai:2: plat in a string: plat :: #import "Kit/plat";
+
+
+wrote 5 files
+-- exit 0
+-- written
+--- app/app.jai
++++ app/app.jai
+@@ -2,7 +2,8 @@
+ // name alone, without the dot: the name must still read as one after a module's name (test.py, the casts case).
+ #import "Basic";
+ Kit :: #import "Kit";
++pen :: #import "Kit/pen";
+ 
+ main :: () {
+-    print("% %\n", Kit.pen_width(), Kit.kit_ok());
++    print("% %\n", pen.pen_width(), Kit.kit_ok());
+ }
+-- written
+--- mod/Kit/kit.jai
++++ mod/Kit/kit.jai
+@@ -1,13 +1,13 @@
+ kit_ok :: () -> bool {
+-    assert(!plat.ready || pen_width() > 0);     // a pointer read as a bool
+-    if plat.ready  return false;
+-    wide: s64 = plat.small;                     // a number made wider
+-    sum := plat.small + wide;
+-    any: Any = plat.count;
+-    back := -plat.small;                        // an operator or a cast that is written out
+-    bits := ~plat.small;
+-    where := *plat.count;
+-    byte: u8 = xx plat.count;
+-    half := cast(float) plat.count / 2;
++    assert(!platform.is_ready || pen.pen_width() > 0);     // a pointer read as a bool
++    if platform.is_ready  return false;
++    wide: s64 = platform.small;                     // a number made wider
++    sum := platform.small + wide;
++    any: Any = platform.count;
++    back := -platform.small;                        // an operator or a cast that is written out
++    bits := ~platform.small;
++    where := *platform.count;
++    byte: u8 = xx platform.count;
++    half := cast(float) platform.count / 2;
+     return back < 0 && bits != 0 && where != null && byte == 3 && half > 1 && sum > 0 && any.type != null;
+ }
+-- written
+--- mod/Kit/module.jai
++++ mod/Kit/module.jai
+@@ -1,4 +1,4 @@
+ #import "Basic";
+-plat :: #import "Kit/plat";
++platform :: #import "Kit/plat";
++pen :: #import "Kit/pen";
+ #load "kit.jai";
+-#load "pen/pen.jai";
+-- written
+--- mod/Kit/pen/module.jai
++++ mod/Kit/pen/module.jai
+@@ -0,0 +1 @@
++#load "pen.jai";
+-- written
+--- mod/Kit/plat/module.jai
++++ mod/Kit/plat/module.jai
+@@ -1,3 +1,3 @@
+-ready: *int;
++is_ready: *int;
+ small: s32 = 3;
+ count := 3;

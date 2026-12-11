@@ -128,15 +128,13 @@ verify: FAILED: with the changes, 1 build did not compile and 0 names changed me
      kit_corner :: () -> int { return 0; }
 --- proto/modules/mod/Kit/module.jai
 +++ proto/modules/mod/Kit/module.jai
-@@ -2,10 +2,13 @@
+@@ -2,10 +2,11 @@
  #module_parameters (SCALE := 2);
  #import "Basic";
  #import "String";
 +#import "Math";
 +#import "Kit/draw";
-+#scope_module
 +u :: #import "Kit/draw";
-+#scope_export
  #if OS != .PS5 {
      #import "Sort";
  }

@@ -32,6 +32,7 @@ Tab separated: `old  new  [kind]`. A first line `old  new` is taken as a header.
 | `text_wrap_t.NONE  text_wrap_t.NO_WRAP` | one enum member |
 | `link(name)  link(test_name)` | the parameter `name` of `link`, also `name =` in calls |
 | `link{count}  link{total}` | the local `count` of `link` |
+| `app.jai:main{fonts}  typefaces` | the local `fonts` of the `main` in `app.jai` |
 | `{u: *ui_t}  {ui}` | every local `u` of type `*ui_t` |
 | `(u: *ui_t)  (ui)` | every parameter `u` of type `*ui_t` |
 | `{i}  {index}` | every local `i`, whatever its type |
@@ -44,6 +45,12 @@ Tab separated: `old  new  [kind]`. A first line `old  new` is taken as a header.
 - A row renames the declarations under `--decls-in`. A row for every local or parameter of a name
   (`{u: *ui_t}`, `(u: *ui_t)`, `{i}`) also renames them in every file the run edits, so an app can take
   a library's table as it is.
+- A file before the name, `app.jai:` or `tests/app.jai:`, picks the declaration in that file. Any row
+  can have one.
+- A row for a local or a parameter of a procedure (`main{fonts}`, `link(name)`) means one procedure.
+  Two programs that share no file each have a `main`: such a row is left out as ambiguous, and the
+  report says so. Give the file.
+- A field named in the list of a `using,only(...)` or a `using,except(...)` is renamed there too.
 - A row that renames nothing is listed in the report with the reason.
 - Rows the tool can't use are skipped and listed in the report, each with the reason.
 
@@ -60,8 +67,10 @@ Here jaiui's folder `draw/` becomes the module `jaiui/draw`, imported as `draw`:
 - Every use from outside the folder gets the name: `draw_rect(..)` and `jaiui.draw_rect(..)` both become
   `draw.draw_rect(..)`. Uses inside the folder stay as they are.
 - `draw :: #import "jaiui/draw";` is added once to each program or module that needs it, in its main file
-  or `module.jai`. A program that imports jaiui without a name keeps its names bare and gets
-  `#import "jaiui/draw";`.
+  or `module.jai`: one line, beside the imports that are there. A program that imports jaiui without a
+  name keeps its names bare and gets `#import "jaiui/draw";`.
+- A module that jaiui imports by name (`clock :: #import "jaiui/clock";`) is imported the same way in
+  `draw/module.jai`, if the folder's files use it. `clock.now()` stays as it is.
 
 The form is `--module [NAME=]IMPORT[:FOLDER]`. `NAME` defaults to the last part of `IMPORT`. Leave out
 `FOLDER` when a build's import dirs lead to it. Repeat `--module` for more folders.
@@ -82,11 +91,14 @@ table as the module's own run:
 The tool refuses, and writes nothing, when the new module can't be made:
 
 - The folder uses names of the module it leaves, and a program imports that module with parameters
-  (`#import "jaiui"(GPU=.GL)`). The new module would import jaiui without parameters, and the program
-  would get two jaiuis. The report lists the names: move them, or the code that uses them, first.
+  (`#import "jaiui"(GPU=.GL)`) or a build gives it one with `-param`. The new module would import jaiui
+  without parameters, and the program would get two jaiuis. The report lists the names: move them, or
+  the code that uses them, first. A program parameter (`#import "jaiui"()(GPU=.GL)`) stops nothing: the
+  whole program has it.
 - The folder is under `--skip`, or outside `--root`, while the module it leaves is not.
-- A `#load` of the folder's file does not stand alone on its line, stands in an `else` branch, or is
-  under more than one `#if`.
+- A `#load` of the folder's file does not stand alone on its line, or is under more than one `#if`.
+  One `#if`, on the same line or the line above, moves with it. A load in an `else` branch moves as
+  `#if !(..)`.
 
 ### What needs your eye
 
@@ -95,7 +107,7 @@ The tool refuses, and writes nothing, when the new module can't be made:
   that code, when you can. A new module that uses another new module is fine and is not listed.
 - **Clashes.** A name means something else where it is written:
   - the module's name is already a local, a parameter, a field or a global there (a field `draw`), or a
-    global of a module imported without a name;
+    global of a module imported without a name (POSIX declares `clock`);
   - two rows give the same new name, or a row gives the name of another global, and a program has both
     without a module's name;
   - a macro names a global of the new module with a backtick. The name is looked up where the macro is
@@ -131,10 +143,15 @@ refused because of clashes (only when verify didn't run), 4 the run is refused (
 
     --build "MAIN [-import_dir DIR].. [-os OS] [-param MODULE.NAME=VALUE].."
 
-- `MAIN` is the main file. A glob such as `tests/*.jai` gives one build per file that declares `main`.
+- `MAIN` is the main file. A glob such as `tests/*.jai` gives one build per file that declares `main`,
+  inside an `#if` too.
 - `-os LINUX|WINDOWS|MACOS` picks the target (default: this machine). Nothing is linked, so Linux and
-  Windows code can be checked on a Mac.
-- `-param jaiui.BACKEND=backend_kind_t.GL` sets a module parameter without editing any file.
+  Windows code can be checked on a Mac. On an ARM Mac those builds run the x64 compiler
+  (`arch -x86_64 jai`), which needs Rosetta.
+- `-param jaiui.GPU=.GL` sets a module parameter without editing any file. Write the value as in an
+  import: `#import "jaiui"(GPU = .GL)` is `-param jaiui.GPU=.GL`.
+- A program parameter is set the same way: `#import "jaiui/draw"()(GPU = .GL)` is
+  `-param jaiui/draw.GPU=.GL`.
 
 Only code that some build compiles is renamed. Give a build for every configuration you care about: each
 OS, each `#if` branch.
@@ -150,7 +167,8 @@ If verify fails, `--write` writes nothing. `--force` writes anyway.
 
 ## The report
 
-Only sections with something in them are printed.
+Only sections with something in them are printed. A run that writes names every line as it is after
+the write.
 
 | section | meaning |
 |---|---|
@@ -160,7 +178,7 @@ Only sections with something in them are printed.
 | Problems | places that should have been edited and weren't |
 | New modules | each `--module`: its files, how many uses got its name, how many programs import it |
 | Names a new module uses from the module it leaves | see "What needs your eye" |
-| Rows that rename nothing | each with the reason: misspelt, outside `--decls-in`, under `--skip`, or no declaration of that kind or type |
+| Rows that rename nothing | each with the reason: misspelt, outside `--decls-in`, under `--skip`, no declaration of that kind or type, or ambiguous |
 | Rows naming several declarations | overloads or `#if` variants; all of them are renamed |
 | Warnings | for example a `#foreign` procedure, which keeps its C name |
 | Names the compiler tells nothing of | found by their text: in an `#if` at file level, or a constant in a sum the compiler worked out. Read them |
@@ -178,7 +196,8 @@ Only sections with something in them are printed.
 - A name inside an `#insert` string can't be renamed, and verify fails because of it. Write with `--force`,
   then fix the string by hand.
 - The unnamed `it` and `it_index` of a `for` can't be renamed.
-- One overload can't be picked out of a set, except by narrowing `--decls-in`.
+- One overload can't be picked out of a set, except by its file (`ints.jai:show`) or by narrowing
+  `--decls-in`.
 - Verify can fail wrongly when a `#load` uses `..` to leave a symlinked folder.
 
 With `--module`:
@@ -193,6 +212,8 @@ With `--module`:
 - A macro that names a global with a backtick looks it up where it is called. The tool can't see the
   callers: it lists the name as a clash or warns, and verify decides.
 - A file of the folder that no build loads is unknown to the tool. It warns.
+- An import the tool adds to a `module.jai` stands under `#scope_module` only where it must: in a module
+  that something imports without a name, so that the new name is not handed on to it.
 
 ## Moving an app to a new jaiui
 

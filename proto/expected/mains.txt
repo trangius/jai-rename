@@ -1,0 +1,32 @@
+$ jai-rename.py --table rows.tsv --build *.jai
+jai-rename: 2 builds compiled in Ns (Ns in all). 4 rows for 2 declarations: 2 files would change (4 names).
+verify: 2 builds compiled with the rename; every name still means what it meant (30 uses checked)
+
+== rows that rename nothing: 2
+  line 2: main{fonts} -> typefaces: ambiguous: it fits in 2 programs or modules that have no file in common, at proto/mains/first.jai:6, proto/mains/second.jai:7. Say which, with its file before the name: first.jai:main{fonts}
+  line 5: third.jai:main{fonts} -> faces: no file third.jai declares it; it is declared at proto/mains/first.jai:6 and in 1 more place
+
+--- proto/mains/second.jai
++++ proto/mains/second.jai
+@@ -5,8 +5,8 @@
+ #if OS != .PS5 {
+     main :: () {
+         fonts := "two";
+-        sizes := shared_count();
+-        print("% %\n", fonts, sizes);
++        total := shared_count();
++        print("% %\n", fonts, total);
+     }
+ } else {
+     main :: () {}
+--- proto/mains/shared.jai
++++ proto/mains/shared.jai
+@@ -1,5 +1,5 @@
+ // Both programs load this file. It is no program: the name main stands only in this comment.
+ shared_count :: () -> int {
+-    sizes := 3;
+-    return sizes;
++    amount := 3;
++    return amount;
+ }
+-- exit 0

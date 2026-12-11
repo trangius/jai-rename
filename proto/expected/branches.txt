@@ -1,0 +1,62 @@
+$ jai-rename.py --module Kit/pen --build app/app.jai -import_dir mod --root . --write
+jai-rename: 1 build compiled in Ns (Ns in all). 1 new module: 4 files would change (3 names).
+verify: 1 build compiled with the changes; every name still means what it meant (7 uses checked)
+
+== new modules: 1
+  pen = "Kit/pen" (proto/branches/mod/Kit/pen): 2 files, 2 globals; `pen.` goes before 3 uses outside it; imported from 2 programs and modules
+
+== warnings: 1
+  no build loads proto/branches/mod/Kit/pen/console.jai: the tool knows nothing of it
+
+== names of a new module in code no build compiled (left as they are: check by hand): 1
+  proto/branches/mod/Kit/pen/console.jai:1:1: pen_kind: pen_kind :: () -> int { return 2; }
+
+
+wrote 4 files
+-- exit 0
+-- written
+--- app/app.jai
++++ app/app.jai
+@@ -2,7 +2,8 @@
+ // copied with its condition (test.py, the branches case).
+ #import "Basic";
+ Kit :: #import "Kit";
++pen :: #import "Kit/pen";
+ 
+ main :: () {
+-    print("% %\n", Kit.pen_width(), Kit.kit_id());
++    print("% %\n", pen.pen_width(), Kit.kit_id());
+ }
+-- written
+--- mod/Kit/kit.jai
++++ mod/Kit/kit.jai
+@@ -1 +1 @@
+-kit_id :: () -> int { return pen_width() + pen_kind(); }
++kit_id :: () -> int { return pen.pen_width() + pen.pen_kind(); }
+-- written
+--- mod/Kit/module.jai
++++ mod/Kit/module.jai
+@@ -10,10 +10,8 @@
+ }
+ #if OS == .PS5  #import "Random";
+ else            #import "Sort";               // in an `else` without braces
++pen :: #import "Kit/pen";
+ #load "kit.jai";
+-#load "pen/pen.jai";
+ #if OS == .PS5 {
+-    #load "pen/console.jai";
+ } else {
+-    #load "pen/desk.jai";
+ }
+-- written
+--- mod/Kit/pen/module.jai
++++ mod/Kit/pen/module.jai
+@@ -0,0 +1,8 @@
++#if !(OS == .PS5) && !(OS == .NN_SWITCH)  #import "Math";
++#if !(OS == .PS5)  #import "Sort";
++#if OS != .PS5  Text :: #import "String";
++#if !(OS == .PS5) && !(OS == .NN_SWITCH)  Files :: #import "File_Utilities";
++
++#load "pen.jai";
++#if OS == .PS5  #load "console.jai";
++#if !(OS == .PS5)  #load "desk.jai";

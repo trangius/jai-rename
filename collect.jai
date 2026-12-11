@@ -66,6 +66,9 @@ item_t :: struct { subexpressions: [] *Code_Node; header: *Code_Procedure_Header
 
 pending_t :: struct { node: *Code_Node; expected: *Type_Info; ctx: *context_t; }
 
+// The list of a `using,only(a, b) x` or a `using,except(a) x`, and the type of x.
+name_list_t :: struct { list: *Code_Node; type: *Type_Info; }
+
 names:          Table(string, bool);                     // the names asked about
 infos:          Table(*Code_Declaration, decl_info_t);   // every declaration of those names seen: one D record each
 out:            String_Builder;
@@ -79,6 +82,7 @@ globals:        Table(string, [..] *Code_Declaration);
 struct_nodes:   Table(*Type_Info_Struct, *Code_Struct);
 enum_nodes:     Table(*Type_Info_Enum, *Code_Enum);
 pending:        [..] pending_t;                          // nested literals, resolved once the whole program is in
+name_lists:     [..] name_list_t;                        // of every `using,only(...)` and `using,except(...)`
 iterator_names: Table(*Code_Declaration, *Code_Ident);   // the iterator of `for name: list` -> where `name` is written
 expanded_fors:  [..] *Code_For;                          // in the expression being visited: the named loops a for_expansion runs
 
@@ -93,6 +97,10 @@ literal_t :: struct { value: *Code_Node; near: *Code_Node; }
 literals:       [..] literal_t;                          // each literal used, and a node that stands beside it
 value_of:       Table(string, *Code_Declaration);        // where a constant's literal stands -> the constant
 plain_modules:  Table(*Message_File, [..] *Message_Import);   // a file -> the other modules whose globals it names plainly
+file_lines:     Table(*Message_File, [] string);         // the text of each file a name's line was read in
+// The module's name before a dot that the typechecker left in no node (see qualifier_in_text), and the module meant.
+lost_qualifier_t :: struct { name: *Code_Ident; module: *Message_Import; }
+lost_qualifiers: [..] lost_qualifier_t;
 
 // ---------------------------------------------------------------- places and scopes
 
@@ -395,6 +403,65 @@ is_dotted :: (id: *Code_Ident) -> bool {
     return table_contains(*dotted, id);
 }
 
+// The line a node starts on, as its file has it; empty if the file can't be read.
+line_of :: (n: *Code_Node) -> string {
+    file := n.enclosing_load;
+    if !file || n.l0 < 1  return "";
+    found, text_lines := table_find(*file_lines, file);
+    if !found {
+        text, ok := read_entire_file(file.fully_pathed_filename, log_errors = false);
+        if ok  text_lines = split(text, "\n");
+        table_set(*file_lines, file, text_lines);
+    }
+    if n.l0 > text_lines.count  return "";
+    return text_lines[n.l0 - 1];
+}
+
+// Where the typechecker wraps `module.name` in a cast of its own (`!module.pointer`, `wide: s64 = module.small`,
+// `if module.pointer`), it leaves the name alone in the tree: no node has the dot or the module's name. The
+// text has. Does `id` follow a dot there, and what name stands before the dot (as an identifier of its own)?
+qualifier_in_text :: (id: *Code_Ident) -> follows_dot: bool, qualifier: *Code_Ident {
+    text := line_of(id);
+    start := id.c0 - 1;
+    if start < 0 || start + id.name.count > text.count || slice(text, start, id.name.count) != id.name  return false, null;
+    at := start - 1;
+    while at >= 0 && is_space(text[at])  at -= 1;
+    if at < 0 || text[at] != #char "."  return false, null;
+    at -= 1;
+    while at >= 0 && is_space(text[at])  at -= 1;
+    end := at + 1;
+    while at >= 0 && is_alnum(text[at])  at -= 1;
+    if end == at + 1  return true, null;
+    qualifier := New(Code_Ident);
+    qualifier.name = slice(text, at + 1, end - at - 1);
+    qualifier.enclosing_load = id.enclosing_load;
+    qualifier.l0, qualifier.l1 = id.l0, id.l0;
+    qualifier.c0, qualifier.c1 = cast(s32) (at + 2), cast(s32) (end + 1);
+    return true, qualifier;
+}
+
+// Each module name found by qualifier_in_text is a use of the import of that name: the one that imports the
+// module meant, in the same file if there is one, else in the same module, else any.
+record_lost_qualifiers :: () {
+    for lost_qualifiers {
+        list := table_find_pointer(*globals, it.name.name);
+        if !list  continue;
+        best: *Code_Declaration;
+        best_rank := 0;
+        for d: list.* {
+            if !d.expression || d.expression.kind != .DIRECTIVE_IMPORT  continue;
+            if it.module && (cast(*Code_Directive_Import) d.expression).name != it.module.module_name  continue;
+            rank := 1;
+            if import_of(d) == import_of(it.name)  rank = 2;
+            if d.enclosing_load == it.name.enclosing_load  rank = 3;
+            if rank > best_rank { best = d; best_rank = rank; }
+        }
+        if !best  continue;
+        if qualifier_in_text(it.name) { table_set(*dotted, it.name, true); table_set(*after_import, it.name, true); }   // `a.module.name`
+        record_use(best, it.name, is_dotted(it.name));
+    }
+}
+
 visit :: (n: *Code_Node, item: *item_t) {
     if n.kind == {
       case .IDENT;
@@ -403,6 +470,14 @@ visit :: (n: *Code_Node, item: *item_t) {
         overloaded, pick := table_find(*chosen, n);
         if overloaded && pick  d = pick;
         if d && id.name == d.name {
+            if (d.flags & .IS_GLOBAL) && !is_dotted(id) && (new_module_dirs.count || wanted_use(d, n)) {
+                follows_dot, qualifier := qualifier_in_text(id);
+                if follows_dot {
+                    table_set(*dotted, n, true);
+                    table_set(*after_import, n, true);
+                    if qualifier  array_add(*lost_qualifiers, .{qualifier, import_of(d)});
+                }
+            }
             record_use(d, n, is_dotted(id));
             if new_module_dirs.count && (d.flags & .IS_GLOBAL) && !is_dotted(id) {
                 theirs, ours := import_of(d), import_of(n);
@@ -480,9 +555,17 @@ visit :: (n: *Code_Node, item: *item_t) {
         if e.block  for e.block.members  if it.kind == .DECLARATION {
             note(cast(*Code_Declaration) it, .ENUM_MEMBER, owner, scope);
         }
+      case .USING;
+        u := cast(*Code_Using) n;
+        if u.filter_expression && u.expression  array_add(*name_lists, .{u.filter_expression, u.expression.type});
       case .PROCEDURE_HEADER;
         h := cast(*Code_Procedure_Header) n;
         note_parameters(h);
+        // A `using` parameter's own node has no type: the parameter of its name has.
+        for h.parameter_usings  if it.filter_expression && it.expression && it.expression.kind == .IDENT {
+            name := (cast(*Code_Ident) it.expression).name;
+            for parameter: h.arguments  if parameter.name == name  array_add(*name_lists, .{it.filter_expression, parameter.type});
+        }
         for h.returns  note(it, .RETURN, h.name, .{.RETURNS, h});   // named return values aren't names in the body
       case .PROCEDURE_BODY;
         // The header may have been visited before it had this body.
@@ -663,6 +746,27 @@ use_member :: (ident: *Code_Node, t: *Type_Info) -> *Type_Info {
     if d  record_use(d, ident, dot = true, inferred = true);
     else  record_member(name, owner, ident);
     return type;
+}
+
+// The names in the list of a `using,only(a, b)` are members of what is used. The compiler keeps each as a
+// string at the place of its name. A list written as strings, or kept in a constant, is not code: there the
+// place holds the quotes too.
+record_listed_names :: (list: *Code_Node, type: *Type_Info) {
+    if list.kind == .CAST  list = (cast(*Code_Cast) list).expression;
+    type = deref(type);
+    if !list || list.kind != .LITERAL || !type || type.type != .STRUCT  return;
+    names := cast(*Code_Literal) list;
+    if names.value_type != .ARRAY || !names.array_literal_info  return;
+    for names.array_literal_info.array_members {
+        if it.kind != .LITERAL  continue;
+        text := cast(*Code_Literal) it;
+        if text.value_type != .STRING || it.l0 != it.l1 || it.c1 - it.c0 != text._string.count  continue;
+        m, st := find_member(cast(*Type_Info_Struct) type, text._string);
+        if !m  continue;
+        d := member_decl(st, text._string);
+        if d  record_use(d, it, dot = true);
+        else  record_member(text._string, st.name, it);
+    }
 }
 
 before :: (a: *Code_Node, b: *Code_Node) -> bool { return a.l0 < b.l0 || (a.l0 == b.l0 && a.c0 < b.c0); }
@@ -853,6 +957,8 @@ usage_error :: (message: string) {
     outside_procedures: item_t;   // struct members see no procedure's blocks or parameters
     for struct_members { walk(it.type_inst, *outside_procedures); walk(it.expression, *outside_procedures); }
     for pending  resolve_nested(it.node, it.expected, it.ctx);
+    for name_lists  record_listed_names(it.list, it.type);
+    record_lost_qualifiers();
     compiler_end_intercept(w);
 
     record_replaced();

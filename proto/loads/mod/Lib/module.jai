@@ -10,3 +10,5 @@
 } else {
     #load "gfx/d.jai";
 }
+#if OS == .PS5  #load "gfx/e.jai";
+else            #import "String";

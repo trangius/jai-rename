@@ -26,7 +26,10 @@ LOCALS = ["--build", "locals.jai"]
 KIT_APP = ["--build", "app/app.jai -import_dir mod", "--root", "."]
 KIT = ["--table", "rows.tsv", "--module", "Kit/draw", "--build", "app/*.jai -import_dir mod"]
 LIB = ["--build", MAIN, "--root", "."]
-OWN_FOLDERS = ("locals", "modules", "params", "loads", "shared", "taken")
+SIBLING = ["--module", "Kit/theme", "--build", "app/app.jai -import_dir mod", "--root", "."]
+GFX = ["--build", MAIN, "--build", MAIN + " -param Lib/gfx.GPU=.GL", "--root", "."]      # the second build is for OpenGL
+OWN_FOLDERS = ("locals", "modules", "params", "loads", "shared", "taken", "sibling", "cross", "mains", "branches",
+               "casts", "program")
 CASES = {   # name -> the arguments, run inside the copy of proto/
     "main":            ["--table", "t.tsv", "--build", MAIN],
     "clashes":         ["--table", "t2.tsv", "--build", MAIN, "--build", MAIN + " -param Lib.FANCY=true"],
@@ -51,6 +54,9 @@ CASES = {   # name -> the arguments, run inside the copy of proto/
     "locals_clashes":  ["--table", "clashes.tsv"] + LOCALS,
     "locals_write":    ["--table", "rows.tsv"] + LOCALS + ["--write"],
     "locals_shared":   ["--table", "shared.tsv", "--build", "shared.jai"],  # a macro's `u is two callers' locals
+    "locals_listed":   ["--table", "listed.tsv", "--build", "listed.jai"],  # the names in a `using,only(...)` list
+    "cross":           ["--table", "rows.tsv", "--build", "prints.jai", "--build", "prints.jai -os WINDOWS",
+                        "--build", "prints.jai -os LINUX"],                 # a #run that prints, built for other systems
     "modules":           KIT + ["--root", "."],
     "modules_write":     KIT + ["--root", ".", "--write"],
     "modules_app":       KIT + ["--decls-in", "mod", "--write"],      # the module is left alone; the app's own u is renamed
@@ -67,6 +73,20 @@ CASES = {   # name -> the arguments, run inside the copy of proto/
     "loads":             ["--module", "gfx=Lib/gfx"] + LIB,             # refused: #load lines the tool can't move
     "shared":            ["--table", "rows.tsv", "--module", "gfx=Lib/gfx", "--module", "geo=Lib/geo"] + LIB + ["--no-verify"],
     "taken":             ["--module", "gfx=Lib/gfx"] + LIB + ["--no-verify"],   # the name gfx means something else already
+    # Kit/clock is a module already: the new module imports it itself. The report names lines as they are once written.
+    "sibling":           ["--table", "rows.tsv"] + SIBLING + ["--write"],
+    # refused: a build gives Kit a parameter. That build has a #load after an #if on one line, and a short enum value.
+    "sibling_param":     SIBLING + ["--build", "app/app.jai -import_dir mod -param Kit.SPEED=.FAST"],
+    # Two programs, each with a main; one main is inside an #if. A row for a local of main is left out unless it
+    # says which file's.
+    "mains":             ["--table", "rows.tsv", "--build", "*.jai"],
+    # Imports and loads under #ifs: a name and an #if on one line, an `else`, the last branch of three.
+    "branches":          ["--module", "Kit/pen"] + KIT_APP + ["--write"],
+    # `!plat.ready`: the compiler hands over `ready` without its dot. No import without a name may come of it.
+    "casts":             ["--table", "rows.tsv", "--module", "Kit/pen"] + KIT_APP + ["--write"],
+    # -param gives a program parameter, the second list of #module_parameters.
+    "program":           ["--table", "rows.tsv"] + GFX,
+    "program_module":    ["--module", "Lib/gfx/text"] + GFX + ["--write"],     # not refused: every import has the program's GPU
 }
 
 

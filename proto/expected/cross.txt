@@ -1,0 +1,19 @@
+$ jai-rename.py --table rows.tsv --build prints.jai --build prints.jai -os WINDOWS --build prints.jai -os LINUX
+jai-rename: 3 builds compiled in Ns (Ns in all). 1 row for 1 declaration: 1 file would change (2 names).
+verify: 3 builds compiled with the rename; every name still means what it meant (3 uses checked)
+
+--- proto/cross/prints.jai
++++ proto/cross/prints.jai
+@@ -2,9 +2,9 @@
+ // ARM can't do (test.py, the cross case).
+ #import "Basic";
+ 
+-SIZE :: #run measure();
++SIZE :: #run measured_size();
+ 
+-measure :: () -> int {
++measured_size :: () -> int {
+     print("measured while compiling\n");
+     return 3;
+ }
+-- exit 0

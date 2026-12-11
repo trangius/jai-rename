@@ -1,0 +1,5 @@
+old	new
+main{fonts}	typefaces
+second.jai:main{sizes}	total
+shared_count{sizes}	shared_count{amount}
+third.jai:main{fonts}	faces
