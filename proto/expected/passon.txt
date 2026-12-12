@@ -1,0 +1,110 @@
+$ jai-rename.py --module core=Kit/core --module widgets=Kit/widgets --pass-on core --pass-on widgets --build app/app.jai -import_dir mod --build app/plain.jai -import_dir mod --root . --write
+jai-rename: 2 builds compiled in Ns (Ns in all). 2 new modules: 6 files would change (16 names).
+verify: 2 builds compiled with the changes; every name still means what it meant (78 uses checked)
+
+== new modules: 2
+  core = "Kit/core" (proto/passon/mod/Kit/core): 2 files, 13 globals; `core.` goes before 13 uses outside it; imported from 1 program or module; Kit passes it on, and 16 uses outside Kit stay as they are
+  widgets = "Kit/widgets" (proto/passon/mod/Kit/widgets): 1 file, 3 globals; `widgets.` goes before 2 uses outside it; imported from 1 program or module; Kit passes it on, and 3 uses outside Kit stay as they are
+
+== names a new module uses from the module it leaves (it must import that module: move the names, or the code that uses them, when you can): 1
+  core uses kit_version (proc, proto/passon/mod/Kit/rest.jai:1) in 1 place, first proto/passon/mod/Kit/core/core.jai:17
+
+== new modules that import each other (the names of the one that uses fewer): 1
+  core uses BUTTON_WIDTH of widgets (const, proto/passon/mod/Kit/widgets/widgets.jai:1) in 1 place, first proto/passon/mod/Kit/core/core.jai:19
+
+== warnings: 2
+  proto/passon/mod/Kit/core/core.jai:17:23: `counter stands in a macro and is looked up where the macro is called; in module widgets that name is no longer in scope
+  module core: operator + at proto/passon/mod/Kit/core/shapes.jai:3 is found only through an import without a name, and the tool can't see where it is used: the new modules beside it import "Kit/core" so too
+
+
+wrote 6 files
+-- exit 0
+-- written
+--- mod/Kit/core/core.jai
++++ mod/Kit/core/core.jai
+@@ -14,9 +14,9 @@
+ twice :: (code: Code) #expand { #insert code; #insert code; }
+ 
+ // `counter is looked up where bump is called.
+-bump :: () #expand { `counter += kit_version(); }
++bump :: () #expand { `counter += Kit.kit_version(); }
+ 
+-default_width :: () -> int { return BUTTON_WIDTH; }
++default_width :: () -> int { return widgets.BUTTON_WIDTH; }
+ 
+ #scope_module
+ secret :: () -> int { return 3; }
+-- written
+--- mod/Kit/core/module.jai
++++ mod/Kit/core/module.jai
+@@ -0,0 +1,7 @@
++#load "core.jai";
++#load "shapes.jai";
++
++#scope_module
++clock :: #import "Kit/clock";
++Kit :: #import "Kit";
++widgets :: #import "Kit/widgets";
+-- written
+--- mod/Kit/module.jai
++++ mod/Kit/module.jai
+@@ -1,8 +1,7 @@
+ // Kit: a small library. Its folders core and widgets become modules that Kit passes on.
+ #import "Basic";
+ clock :: #import "Kit/clock";
++core :: #import "Kit/core";  using core;
++widgets :: #import "Kit/widgets";  using widgets;
+ 
+-#load "core/core.jai";
+-#load "core/shapes.jai";
+-#load "widgets/widgets.jai";
+ #load "rest.jai";
+-- written
+--- mod/Kit/rest.jai
++++ mod/Kit/rest.jai
+@@ -1,13 +1,13 @@
+ kit_version :: () -> int { return 2; }
+ 
+ total :: () -> int {
+-    bag: bag_t;
++    bag: core.bag_t;
+     bag.items = .[1, 2, 3];
+     sum := 0;
+     for bag  sum += it;
+-    size := vec_t.{1, 1} + vec_t.{2, 2};
+-    bump();
+-    return sum + report("total") + button("ok").id + LIMIT + default_width() + cast(int) size.x;
++    size := core.vec_t.{1, 1} + core.vec_t.{2, 2};
++    core.bump();
++    return sum + core.report("total") + widgets.button("ok").id + core.LIMIT + core.default_width() + cast(int) size.x;
+ }
+ 
+ // `counter is looked up where rest_bump is called: in a program that imports Kit without a name.
+-- written
+--- mod/Kit/widgets/module.jai
++++ mod/Kit/widgets/module.jai
+@@ -0,0 +1,6 @@
++#import "Kit/core";
++
++#load "widgets.jai";
++
++#scope_module
++core :: #import "Kit/core";
+-- written
+--- mod/Kit/widgets/widgets.jai
++++ mod/Kit/widgets/widgets.jai
+@@ -1,11 +1,11 @@
+ BUTTON_WIDTH :: 80;
+ 
+-widget_t :: struct { using base: base_t; size: vec_t; }
++widget_t :: struct { using base: core.base_t; size: core.vec_t; }
+ 
+ button :: (name: string) -> widget_t {
+     w: widget_t;
+-    w.id = report(name);
++    w.id = core.report(name);
+     w.name = name;
+-    w.size = vec_t.{1, 2} + vec_t.{xx BUTTON_WIDTH, xx LIMIT};
++    w.size = core.vec_t.{1, 2} + core.vec_t.{xx BUTTON_WIDTH, xx core.LIMIT};
+     return w;
+ }

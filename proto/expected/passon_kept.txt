@@ -1,0 +1,30 @@
+$ jai-rename.py --module inner=Box/inner --pass-on inner --build app/box.jai -import_dir mod --root . --write
+jai-rename: 1 build compiled in Ns (Ns in all). 1 new module: 2 files would change (1 name).
+verify: 1 build compiled with the changes; every name still means what it meant (3 uses checked)
+
+== new modules: 1
+  inner = "Box/inner" (proto/passon/mod/Box/inner): 1 file, 1 global; `inner.` goes before 1 use outside it; imported from 1 program or module; Box passes it on, and 1 use outside Box stays as it is
+
+
+wrote 2 files
+-- exit 0
+-- written
+--- mod/Box/inner/module.jai
++++ mod/Box/inner/module.jai
+@@ -0,0 +1 @@
++#load "inner.jai";
+-- written
+--- mod/Box/module.jai
++++ mod/Box/module.jai
+@@ -1,6 +1,9 @@
+ // Box keeps to itself what it imports by name: a program imports it without a name.
+ #import "Basic";
++#scope_module
++inner :: #import "Box/inner";
++#scope_export
++using inner;
+ 
+-#load "inner/inner.jai";
+ 
+-box_size :: () -> int { return inner_size() + 1; }
++box_size :: () -> int { return inner.inner_size() + 1; }

@@ -98,6 +98,7 @@ literals:       [..] literal_t;                          // each literal used, a
 value_of:       Table(string, *Code_Declaration);        // where a constant's literal stands -> the constant
 plain_modules:  Table(*Message_File, [..] *Message_Import);   // a file -> the other modules whose globals it names plainly
 file_lines:     Table(*Message_File, [] string);         // the text of each file a name's line was read in
+passed_on:      Table(string, [..] string);              // a module -> the modules it brings in with `using name;` at file level
 // The module's name before a dot that the typechecker left in no node (see qualifier_in_text), and the module meant.
 lost_qualifier_t :: struct { name: *Code_Ident; module: *Message_Import; }
 lost_qualifiers: [..] lost_qualifier_t;
@@ -169,6 +170,24 @@ module_name_of :: (n: *Code_Node) -> string {
     imp := import_of(n);
     if !imp  return "?";
     return imp.module_name;
+}
+
+// `using name;` at file level, where `name` is an import: whoever imports this module reaches that one's
+// names through it.
+note_passed_on :: (u: *Code_Using) {
+    if !u.expression || u.expression.kind != .IDENT  return;
+    d := (cast(*Code_Ident) u.expression).resolved_declaration;
+    if !d || !d.expression || d.expression.kind != .DIRECTIVE_IMPORT  return;
+    list := find_or_add(*passed_on, module_name_of(u));
+    array_add_if_unique(list, (cast(*Code_Directive_Import) d.expression).name);
+}
+
+// Does `#import "name"` reach the globals of `module`: it is that module, or passes it on?
+gives :: (name: string, module: string, depth := 0) -> bool {
+    if name == module  return true;
+    list := table_find_pointer(*passed_on, name);
+    if list && depth < 8  for list.*  if gives(it, module, depth + 1)  return true;   // two modules may pass each other on
+    return false;
 }
 
 scope_text :: (scope: scope_t, d: *Code_Declaration) -> string {
@@ -450,7 +469,7 @@ record_lost_qualifiers :: () {
         best_rank := 0;
         for d: list.* {
             if !d.expression || d.expression.kind != .DIRECTIVE_IMPORT  continue;
-            if it.module && (cast(*Code_Directive_Import) d.expression).name != it.module.module_name  continue;
+            if it.module && !gives((cast(*Code_Directive_Import) d.expression).name, it.module.module_name)  continue;
             rank := 1;
             if import_of(d) == import_of(it.name)  rank = 2;
             if d.enclosing_load == it.name.enclosing_load  rank = 3;
@@ -827,7 +846,7 @@ resolve_nested :: (n: *Code_Node, expected: *Type_Info, ctx: *context_t) -> resu
             id := cast(*Code_Ident) b.right;
             if left.module {
                 list := table_find_pointer(*globals, id.name);
-                if list  for list.*  if module_name_of(it) == left.module {
+                if list  for list.*  if gives(left.module, module_name_of(it)) {
                     table_set(*after_import, b.right, true);
                     record_use(it, b.right, dot = true, inferred = true);
                     return .{type = it.type};
@@ -947,6 +966,7 @@ usage_error :: (message: string) {
             item.subexpressions = it.subexpressions;
             expanded_fors.count = 0;
             if it.expression.kind == .PROCEDURE_BODY  item.header = (cast(*Code_Procedure_Body) it.expression).header;
+            if it.expression.kind == .USING  note_passed_on(cast(*Code_Using) it.expression);
             mark(it.expression);
             for sub: it.subexpressions  mark(sub);
             visit(it.expression, *item);

@@ -401,6 +401,7 @@ class NewModule:
         self.entry = os.path.join(folder, "module.jai")     # the file the run makes
         self.files = []                     # the files in the folder that the builds load
         self.parents = set()                  # the first files of the programs and modules those are part of today
+        self.passed_on = False              # --pass-on: a module among the parents brings it in with `using`
         self.imports = {}                   # what its own files then need to import: text -> why
 
     def __str__(self):
@@ -1084,11 +1085,13 @@ class Move(NamedTuple):
     """What --module does, beside the changes themselves."""
     summary: list           # a line for each new module
     outside: list           # the names a new module's files use of the modules it leaves
+    each_other: list        # the names that make two new modules import each other
     replaced: set           # where a name is another import's from now on: a qualifier that gives way to a new
                             # module's name, and in a new module the name of an import the module it leaves has
     named: set              # where a module's name goes in before a name: no local can hide it there
     plain_in: dict          # a program's or module's first file -> the new modules it then imports without a name
     plain_in_new: dict      # a new module's first file -> the modules it imports without a name, as import strings
+    passed_on: dict         # a module's first file -> the new modules it passes on with `using`, as import strings
     clashes: list
     clashes_outside: list   # those in files the run leaves alone
     warnings: list
@@ -1357,6 +1360,11 @@ def find_clashes(rename, program, area, layout, move):
                for new_module in set(module_at.values())]
     scopes = sorted((entry, files, plain | {line.module for line in program.imports if not line.named and line.at.file in files})
                     for entry, files, plain in scopes)
+    # A `using` puts a new module's globals in the scope of the module that passes it on, beside that module's
+    # own, and whoever imports that module without a name gets them with the rest.
+    passed_by = {program.module_names[entry]: passed for entry, passed in move.passed_on.items()}
+    scopes = [(entry, files, plain.union(*(passed_by.get(module, ()) for module in plain)), move.passed_on.get(entry, set()))
+              for entry, files, plain in scopes]
 
     def at(id):
         return f"the {decls[id].kind} at {id.file}:{id.line}"
@@ -1369,14 +1377,15 @@ def find_clashes(rename, program, area, layout, move):
             if (id not in rename and other not in rename) or decls[id].scope.same(decls[other].scope):
                 continue
             both, captured = [], []
-            for entry, files, plain in scopes:
-                own = [one for one in (id, other) if one.file in files]
-                if not all(one.file in files or modules_of(one.file) & plain for one in (id, other)):
+            for entry, files, plain, using in scopes:
+                own = [one for one in (id, other) if one.file in files or modules_of(one.file) & using]
+                if not all(one in own or modules_of(one.file) & plain for one in (id, other)):
                     continue
                 is_module = program.module_names.get(entry, "") != "MAIN"
                 if len(own) == 1 and is_module and not both_callable(decls[id], decls[other]):
                     theirs = other if own[0] == id else id
-                    captured += [(use, own[0], theirs) for use, dot in uses.get(theirs, ()) if not dot and use.file in files]
+                    captured += [(use, own[0], theirs) for use, dot in uses.get(theirs, ())
+                                 if not dot and use.file in files and use not in move.named]
                 else:
                     both.append(entry)
             row = rename.get(id) or rename[other]
@@ -1467,6 +1476,23 @@ def find_leftovers(rows, program, area, sources, layout):
         if decl.scope.is_global and id.file in layout.module_at:
             holders[decl.name].add(layout.module_at[id.file])
     import_names = {line.named.encode() for line in program.imports if line.named}
+
+    folders_beside = {}     # a new module that is passed on -> the folders of the files it shares a module with today
+
+    def needs_name(holder, file, after_import):
+        """Would a global of the new module `holder` need the module's name in `file`? Not in the module itself, and
+        not outside the module that passes it on. A file no build loads is taken to be outside that one if it
+        names an import there, or shares its folder with none of that module's files."""
+        if holder is layout.module_at.get(file) or not holder.passed_on:
+            return holder is not layout.module_at.get(file)
+        of = program.entries.get(file, set())
+        if of:
+            return bool(of & holder.parents)
+        if holder not in folders_beside:
+            folders_beside[holder] = {os.path.dirname(beside) for parent in holder.parents
+                                      for beside in layout.files_of.get(parent, ())}
+        return not after_import and os.path.dirname(file) in folders_beside[holder]
+
     unseen, unseen_of_modules, texts = [], [], set()
     for file in sorted(f for f in files if area.may_edit(f)):
         source = sources.get(file)
@@ -1478,7 +1504,8 @@ def find_leftovers(rows, program, area, sources, layout):
                 counted[name].append(file)
             elif name in rows_named:        # a place is listed once: under its row, if it has one
                 unseen.append(f"{file}:{line}:{col}: {name}: {source.line_text(line).strip()}")
-            elif holders[name] - {layout.module_at.get(file)} and (not before.group(2) or before.group(1) in import_names):
+            elif (not before.group(2) or before.group(1) in import_names) \
+                    and any(needs_name(holder, file, bool(before.group(2))) for holder in holders[name]):
                 unseen_of_modules.append(f"{file}:{line}:{col}: {name}: {source.line_text(line).strip()}")
         for line, kind, chunk in source.tokens.texts:
             for word in set(IDENT.findall(chunk)) & patterns.keys():
@@ -1643,6 +1670,15 @@ def import_anchor(source, imports, preferred):
     return top, "export"
 
 
+def scope_above(source, line):
+    """The scope a global declared at `line` stands in: "export", "module" or "file"."""
+    for text in reversed(source.lines[:line] if source else []):
+        directive = SCOPE_DIRECTIVE.match(text)
+        if directive:
+            return directive.group(1).decode()
+    return "export"
+
+
 def kept_inside(named_imports):
     """Imports with a name, as lines for the first file of a module that something imports without a name: such
     a module hands on the names it declares for export, and two modules' names for a third would then clash."""
@@ -1675,6 +1711,9 @@ def place_new_modules(new_modules, program, results, draft):
         new_module.files = sorted(file for file, at in module_at.items() if at is new_module)
         if not new_module.files:
             draft.refused.append(f"{new_module}: no build loads a file of {new_module.folder}")
+        elif new_module.passed_on and all(program.module_names[parent] == "MAIN" for parent in new_module.parents):
+            draft.refused.append(f"{new_module}: --pass-on: only programs load {new_module.folder} today, and a "
+                                 f"program has nobody to pass a module on to")
         for parent in sorted(new_module.parents):
             if program.module_names[parent] != "MAIN" and area.may_edit(parent) != area.may_edit(new_module.entry):
                 draft.refused.append(f"{new_module}: {new_module.folder} and {parent}, which loads it today, must both "
@@ -1768,6 +1807,10 @@ def make_modules(new_modules, layout, program, rename, draft):
     same_imports = collections.defaultdict(set)         # ... and the imports with a name, of the modules it leaves, that
                                                         # its files name: the declaration ids
     outside = collections.defaultdict(list)     # (new module, declaration id, its parent's name) -> where it uses it
+    between = collections.defaultdict(lambda: collections.defaultdict(list))    # (new module, another it names) ->
+                                                                                # declaration id -> where it uses it
+    through_using = collections.defaultdict(list)   # (new module, declaration id) -> where it is used outside the
+                                                    # module that passes the new module on: left as it is
     rewritten = collections.Counter()           # new module -> its uses outside it that get its name
     with_operators = set()                      # the new modules that declare an operator
     parent_names = {program.module_names[parent] for new_module in new_modules for parent in new_module.parents}
@@ -1776,6 +1819,19 @@ def make_modules(new_modules, layout, program, rename, draft):
                 for p in glob.glob(os.path.join(new_module.folder, "**", "*.jai"), recursive=True)} - entries.keys()
     warnings.extend(f"no build loads {file}: the tool knows nothing of it"
                     for file in sorted(unloaded) if draft.area.may_edit(file))
+
+    def passes_on(entry, new_module):
+        """Does the module that starts at `entry` pass `new_module` on (--pass-on)? Its `using` then brings the new
+        module's exported names, operators and for_expansions into its own files and on to whoever imports it."""
+        return bool(new_module) and new_module.passed_on and entry in new_module.parents \
+            and program.module_names[entry] != "MAIN"
+
+    def passers(new_module):
+        """The modules that pass `new_module` on, by name, for a message."""
+        return " and ".join(sorted(program.module_names[parent] for parent in new_module.parents if passes_on(parent, new_module)))
+
+    def beside(new_module):
+        return [other for other in new_modules if other is not new_module and other.parents & new_module.parents]
 
     def module_named(user, id, at):
         """The module that a file of `user` (a new module; None: a file that stays where it is) names before the
@@ -1811,6 +1867,8 @@ def make_modules(new_modules, layout, program, rename, draft):
             needs[user][qualifier] = import_string
             if parent:
                 outside[(user, id, parent)].append(at)
+            elif holder:
+                between[(user, holder)][id].append(at)
         else:
             for entry in users:
                 named_in[entry].add(holder)
@@ -1848,9 +1906,12 @@ def make_modules(new_modules, layout, program, rename, draft):
         source = sources.get(at.file)
         backticked = bool(source) and source.lines[at.line - 1][at.col - 2:at.col - 1] == b"`"
         if user is holder:
-            if holder and backticked and draft.area.may_edit(at.file):
+            # The module that passes a new module on, and whoever imports that one without a name, keep the name.
+            lost_in = beside(holder) if holder and holder.passed_on else [holder]
+            if holder and lost_in and backticked and draft.area.may_edit(at.file):
+                where = "in " + " and ".join(map(str, lost_in)) if holder.passed_on else f"outside {holder}"
                 warnings.append(f"{at}: `{decl.name} stands in a macro and is looked up where the macro is called; "
-                                f"outside {holder} that name is no longer in scope")
+                                f"{where} that name is no longer in scope")
             return
         if at.file in alone.get(id.file, ()):
             if at.file in both[id.file]:
@@ -1858,6 +1919,9 @@ def make_modules(new_modules, layout, program, rename, draft):
                                       f"its own and as part of the new module; not edited")
             return
         users = entries.get(written_in, set())
+        if holder and holder.passed_on and not (user.parents if user else users) & holder.parents:
+            through_using[(holder, id)].append(at)
+            return
         module = module_named(user, id, at)
         if not module:
             return
@@ -1871,13 +1935,16 @@ def make_modules(new_modules, layout, program, rename, draft):
                 plain_new_modules[user].add(holder)
             elif user:
                 plain_parents[user].add(import_string)
-            for entry in () if user else users:
+            plain_users = [] if user else [entry for entry in users if not passes_on(entry, holder)]
+            for entry in plain_users:
                 plain_in[entry].add(holder)
-            if draft.changes(at.file) is draft.mine:
+            if (user or plain_users) and draft.changes(at.file) is draft.mine:
                 warnings.append(f'{at}: this `for` runs the for_expansion of {holder or import_string}, which must be in '
                                 f'scope without a name: "{import_string}" is imported that way too, where this file '
                                 f"is compiled")
             return
+        if backticked and not user and users and all(passes_on(entry, holder) for entry in users):
+            return      # looked up where the macro is called: there the `using` has the bare name in scope, as before
         if holder and not user and not dot and not users & holder.parents:
             for entry in users:     # reached through an import without a name: the new module's is one more
                 plain_in[entry].add(holder)
@@ -1915,10 +1982,12 @@ def make_modules(new_modules, layout, program, rename, draft):
             program.decls[id] = decl._replace(scope=Scope("M", "FILE:" + holder.entry, ()))
             if not re.fullmatch(IDENT_RE, decl.name):
                 with_operators.add(holder)
-                if draft.area.may_edit(id.file):
+                who = "the new modules beside it import" if holder.passed_on \
+                    else "whatever imports the module it leaves that way imports"
+                if draft.area.may_edit(id.file) and (beside(holder) or not holder.passed_on):
                     warnings.append(f"{holder}: operator {decl.name} at {id.file}:{id.line} is found only through an import "
-                                    f"without a name, and the tool can't see where it is used: whatever imports "
-                                    f'the module it leaves that way imports "{holder.import_string}" so too')
+                                    f"without a name, and the tool can't see where it is used: {who} "
+                                    f'"{holder.import_string}" so too')
         elif not re.fullmatch(IDENT_RE, decl.name):
             for new_module in new_modules:      # an operator the new module leaves behind: its files may use it
                 for shared in entries.get(id.file, set()) & new_module.parents:
@@ -1926,6 +1995,19 @@ def make_modules(new_modules, layout, program, rename, draft):
                         plain_parents[new_module].add(program.module_names[shared])
         for at, dot in sorted(program.uses.get(id, ())):
             name_use(at, dot, id)
+    for new_module in new_modules:
+        for parent in new_module.parents:
+            if passes_on(parent, new_module):
+                named_in[parent].add(new_module)
+
+    # A `using` passes on what a module declares for export. An import with a name reaches #scope_module names too.
+    for (new_module, id), places in through_using.items():
+        scope = scope_above(sources.get(id.file), id.line)
+        if scope != "export":
+            decl, first = program.decls[id], min(places)
+            clash(f"{new_module}: {decl.name} ({decl.kind}, {id.file}:{id.line}) stands under #scope_{scope}, which "
+                  f"{passers(new_module)} would not pass on: it is used outside {passers(new_module)} in "
+                  f"{some(len(places), 'place')}, first {first}", first.file)
 
     def has_plain_import(module):
         return any(not line.named and line.module == module for line in program.imports)
@@ -2049,10 +2131,13 @@ def make_modules(new_modules, layout, program, rename, draft):
                 warnings.append(f"{new_module}: {warning}")
             with_names += [text] * (text not in with_names)
         with_names += [f'{name} :: #import "{string}";' for name, string in sorted(needs[new_module].items(), key=lambda need: need[1])]
-        to_be_plain = new_module in with_operators \
+        # A `using` hands on what the new module declares for export, as an import without a name does. Imports with
+        # a name that must not be handed on come last, so that the file needs one scope line and no more.
+        to_be_plain = new_module in with_operators or new_module.passed_on \
             or any(new_module in plain for plain in itertools.chain(plain_in.values(), plain_new_modules.values()))
-        imports += kept_inside(with_names) if to_be_plain or has_plain_import(new_module.import_string) else with_names
-        lines = imports + [""] * bool(imports and loads) + loads
+        last = ["#scope_module"] + with_names if with_names and (to_be_plain or has_plain_import(new_module.import_string)) else []
+        parts = [part for part in (imports + ([] if last else with_names), loads, last) if part]
+        lines = [line for part in parts for line in [""] + part][1:]
         draft.changes(new_module.entry).created[new_module.entry] = "\n".join(lines) + "\n"
         for number, text in enumerate(lines, 1):
             for file, line in lines_of.get(text, ()):
@@ -2065,18 +2150,23 @@ def make_modules(new_modules, layout, program, rename, draft):
         was_in = {program.module_names[parent] for parent in new_module.parents}
         for entry in new_module.parents | {entry for line in program.imports if not line.named and line.module in was_in
                                    for entry in entries.get(line.at.file, ())}:
-            if entry not in new_module_at:
+            # A module that is passed on is in scope without a name wherever the module it leaves was, but for a
+            # program that loads its files itself.
+            loads_it = entry in new_module.parents and program.module_names[entry] == "MAIN"
+            if entry not in new_module_at and (loads_it or not new_module.passed_on):
                 plain_in[entry].add(new_module)
-    named = collections.defaultdict(list)
+    named, passed = collections.defaultdict(list), collections.defaultdict(list)
     for new_module in new_modules:
         for entry in sorted(named_in.keys() | plain_in.keys()):
-            if new_module in named_in[entry] and not has_import(entry, new_module, True):
+            if passes_on(entry, new_module):
+                passed[entry].append(new_module)
+            elif new_module in named_in[entry] and not has_import(entry, new_module, True):
                 named[entry].append(f'{new_module.name} :: #import "{new_module.import_string}";')
             if new_module in plain_in[entry] and not has_import(entry, new_module, False):
                 added[entry].append(f'#import "{new_module.import_string}";')
-    for entry in sorted(added.keys() | named.keys()):
+    for entry in sorted(added.keys() | named.keys() | passed.keys()):
         source = sources.get(entry)
-        if source and (added[entry] or named[entry]):
+        if source and (added[entry] or named[entry] or passed[entry]):
             imports = {line.at.line: line.module for line in program.imports if line.at.file == entry}
             line, scope = import_anchor(source, imports, parent_names)
             module = program.module_names.get(entry, "MAIN")
@@ -2084,8 +2174,25 @@ def make_modules(new_modules, layout, program, rename, draft):
             # imports with a name stand so already gets one more of them; another keeps the new name to itself.
             after_named = any(other.named and other.at.file == entry and other.at.line == line for other in program.imports)
             handed_on = module != "MAIN" and scope == "export" and has_plain_import(module) and not after_named
-            draft.changes(entry).added[(entry, line)] += added[entry] + (kept_inside(named[entry]) if handed_on
-                                                                         else named[entry])
+            # The `using` that passes a new module on must stand in the export scope; its import need not.
+            imported = [f'{new_module.name} :: #import "{new_module.import_string}";' for new_module in passed[entry]]
+            usings = [f"using {new_module.name};" for new_module in passed[entry]]
+            if handed_on:
+                lines = kept_inside(named[entry] + imported) + usings
+            elif scope == "module" and usings:
+                lines = named[entry] + imported + ["#scope_export"] + usings + ["#scope_module"]
+            else:
+                lines = named[entry] + [f"{text}  {using}" for text, using in zip(imported, usings)]
+                plain_importers = {importer for other in program.imports if not other.named and other.module == module
+                                   for importer in entries.get(other.at.file, ()) if program.module_names[importer] == "MAIN"}
+                for new_module in passed[entry]:
+                    for id in program.by_name.get(new_module.name, ()):
+                        for importer in sorted(plain_importers & entries.get(id.file, set())):
+                            if program.decls[id].scope.is_global:
+                                clash(f"{new_module}: {importer} imports {module} without a name, so it gets the name "
+                                      f"{new_module.name} from it, and it declares {new_module.name} itself at "
+                                      f"{id.file}:{id.line}", importer)
+            draft.changes(entry).added[(entry, line)] += added[entry] + lines
 
     # A new module that names something of the module it leaves must import that module, and can't give it
     # module parameters. A program that does give them would then run on two of that module, each with its own
@@ -2133,20 +2240,34 @@ def make_modules(new_modules, layout, program, rename, draft):
                          for parameter, line in parameters_of(id.file) if (parameter.name, line) == (decl.name, id.line)), decl.kind)
             names_outside.append(f"{new_module.name} uses {decl.name} ({kind}, "
                                  f"{id.file}:{id.line}) in {some(len(places), 'place')}, first {first.file}:{first.line}")
+    # Two new modules that name each other import each other. The one that names fewer of the other's is listed.
+    each_other = []
+    for (user, holder), ids in sorted(between.items(), key=lambda item: (item[0][0].name, item[0][1].name)):
+        back = between.get((holder, user), ())
+        if not back or (len(ids), user.name) > (len(back), holder.name) or draft.changes(user.entry) is not draft.mine:
+            continue
+        for id, places in sorted(ids.items(), key=lambda item: item[0][::-1]):
+            decl, first = program.decls[id], min(places)
+            each_other.append(f"{user.name} uses {decl.name} of {holder.name} ({decl.kind}, {id.file}:{id.line}) in "
+                              f"{some(len(places), 'place')}, first {first.file}:{first.line}")
     summary = []
     for new_module in new_modules:
         declared = sum(1 for id, decl in program.decls.items() if decl.scope.is_global and new_module_at.get(id.file) is new_module)
         importers = sum(1 for entry in named_in.keys() | plain_in.keys() if new_module in named_in[entry] | plain_in[entry])
+        left = sum(len(places) for (holder, _), places in through_using.items() if holder is new_module)
         summary.append(f'{new_module.name} = "{new_module.import_string}" ({new_module.folder}): '
                        f"{some(len(new_module.files), 'file')}, {some(declared, 'global')}; `{new_module.name}.` goes before "
                        f"{some(rewritten[new_module], 'use')} outside it; imported from "
-                       + ("1 program or module" if importers == 1 else f"{importers} programs and modules"))
+                       + ("1 program or module" if importers == 1 else f"{importers} programs and modules")
+                       + (f"; {passers(new_module)} passes it on, and {some(left, 'use')} outside {passers(new_module)} "
+                          f"{'stays as it is' if left == 1 else 'stay as they are'}" if passers(new_module) else ""))
     plain_in_new = {new_module.entry: {module for file in new_module.files for module in program.plain.get(file, ())}
                     | {other.import_string for other in plain_new_modules[new_module]} | plain_parents[new_module]
                     for new_module in new_modules}
-    return Move(summary, names_outside, replaced, {at for at, _, _ in named_uses},
+    return Move(summary, names_outside, each_other, replaced, {at for at, _, _ in named_uses},
                 {entry: {new_module.import_string for new_module in plain} for entry, plain in plain_in.items()},
-                plain_in_new, sorted(set(clashes)), sorted(set(clashes_outside)), warnings)
+                plain_in_new, {entry: {new_module.import_string for new_module in new} for entry, new in passed.items() if new},
+                sorted(set(clashes)), sorted(set(clashes_outside)), warnings)
 
 
 def make_plan(rows, new_modules, results, area, sources, tmp):
@@ -2157,7 +2278,7 @@ def make_plan(rows, new_modules, results, area, sources, tmp):
     layout = place_new_modules(new_modules, program, results, draft)
     add_untold_uses(program, layout, sources)
     kept_symbols = make_edits(rename, program, draft)
-    move = Move([], [], set(), set(), {}, {}, [], [], [])
+    move = Move([], [], [], set(), set(), {}, {}, {}, [], [], [])
     if new_modules and not draft.refused:
         move = make_modules(new_modules, layout, program, rename, draft)
     clashes, clashes_outside, warnings = find_clashes(rename, program, area, layout, move)
@@ -2371,6 +2492,7 @@ def report(args, rows, skipped, results, plan, check, sources, compile_seconds, 
         ("new modules", plan.move.summary),
         ("names a new module uses from the module it leaves (it must import that module: move the names, or the "
          "code that uses them, when you can)", plan.move.outside),
+        ("new modules that import each other (the names of the one that uses fewer)", plan.move.each_other),
         ("rows that rename nothing", [f"line {row.line_no}: {row}: {why}" for row, why in plan.why_none.items()]),
         ("rows naming several declarations (overloads, or one per #if branch), all renamed",
          [f"{row}: " + ", ".join(f"{os.path.basename(id.file)}:{moved.line(id.file, id.line)}" for id in sorted(decls_of[row]))
@@ -2447,6 +2569,7 @@ def make_parser():
     add("--table", default="", help="old<TAB>new[<TAB>kind[<TAB>...]] per line")
     add("--build", action="append", default=[], help='"MAIN [-import_dir D].. [-os OS] [-param MOD.NAME=VALUE].."; MAIN may be a glob')
     add("--module", action="append", default=[], help='"[NAME=]IMPORT[:FOLDER]": make the folder a module of its own, imported as NAME :: #import "IMPORT"')
+    add("--pass-on", action="append", default=[], help="the NAME of a --module: the module it leaves passes it on with `using NAME;`, and files outside that module stay as they are")
     add("--root", action="append", default=[], help="only files under these dirs are edited (default: each MAIN's dir)")
     add("--skip", action="append", default=[], help="never edit or scan files under these dirs, even inside a --root")
     add("--decls-in", action="append", default=[], help="only declarations in files under these dirs are renamed (default: the roots)")
@@ -2473,6 +2596,11 @@ def main():
     for new_module, other in itertools.permutations(new_modules, 2):
         if new_module.name == other.name or is_under(new_module.folder, [other.folder]):
             die(f"--module: {new_module.name} ({new_module.folder}) and {other.name} ({other.folder}) share a name or a folder")
+    for name in args.pass_on:
+        named = [new_module for new_module in new_modules if new_module.name == name]
+        if not named:
+            die(f"--pass-on {name}: no --module has that name")
+        named[0].passed_on = True
     roots = [real(d) for d in args.root] or sorted({os.path.dirname(build.main) for build in builds})
     area = Area(roots, [real(d) for d in args.decls_in] or roots, [real(d) for d in args.skip])
 

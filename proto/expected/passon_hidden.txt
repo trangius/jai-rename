@@ -1,0 +1,26 @@
+$ jai-rename.py --module core=Kit/core --module widgets=Kit/widgets --pass-on core --pass-on widgets --build app/hidden.jai -import_dir mod --build app/app.jai -import_dir mod --build app/plain.jai -import_dir mod --root . --diff rename.diff
+jai-rename: 3 builds compiled in Ns (Ns in all). 2 new modules: 6 files would change (16 names).
+verify: FAILED: with the changes, 1 build did not compile and 0 names changed meaning
+
+== VERIFY FAILED (blocks --write): 1
+  app/hidden.jai -import_dir mod: proto/passon/app/hidden.jai:6,22: Error: 'secret' is not a member of #import Kit.
+
+== clashes: the likely cause of the failed verify: 1
+  module core: secret (proc, proto/passon/mod/Kit/core/core.jai:22) stands under #scope_module, which Kit would not pass on: it is used outside Kit in 1 place, first proto/passon/app/hidden.jai:6:22
+
+== new modules: 2
+  core = "Kit/core" (proto/passon/mod/Kit/core): 2 files, 13 globals; `core.` goes before 13 uses outside it; imported from 1 program or module; Kit passes it on, and 17 uses outside Kit stay as they are
+  widgets = "Kit/widgets" (proto/passon/mod/Kit/widgets): 1 file, 3 globals; `widgets.` goes before 2 uses outside it; imported from 1 program or module; Kit passes it on, and 3 uses outside Kit stay as they are
+
+== names a new module uses from the module it leaves (it must import that module: move the names, or the code that uses them, when you can): 1
+  core uses kit_version (proc, proto/passon/mod/Kit/rest.jai:1) in 1 place, first proto/passon/mod/Kit/core/core.jai:17
+
+== new modules that import each other (the names of the one that uses fewer): 1
+  core uses BUTTON_WIDTH of widgets (const, proto/passon/mod/Kit/widgets/widgets.jai:1) in 1 place, first proto/passon/mod/Kit/core/core.jai:19
+
+== warnings: 2
+  proto/passon/mod/Kit/core/core.jai:17:23: `counter stands in a macro and is looked up where the macro is called; in module widgets that name is no longer in scope
+  module core: operator + at proto/passon/mod/Kit/core/shapes.jai:3 is found only through an import without a name, and the tool can't see where it is used: the new modules beside it import "Kit/core" so too
+
+diff: rename.diff
+-- exit 0

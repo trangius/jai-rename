@@ -101,12 +101,12 @@ wrote 7 files
 +#import "Basic";
 +#import "String";
 +#if OS != .PS5  #import "Sort";
-+#scope_module
-+Kit :: #import "Kit";
-+#scope_export
 +
 +#load "shapes.jai";
 +#load "frame.jai";
++
++#scope_module
++Kit :: #import "Kit";
 -- written
 --- mod/Kit/draw/shapes.jai
 +++ mod/Kit/draw/shapes.jai

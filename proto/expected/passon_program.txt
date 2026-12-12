@@ -1,0 +1,8 @@
+$ jai-rename.py --module inner=Box/inner --pass-on inner --build app/loads.jai -import_dir mod --root .
+jai-rename: 1 build compiled in Ns (Ns in all). Refused: nothing changes.
+verify: not done: the run is refused
+
+== REFUSED: the run can't do this, and writes nothing: 1
+  module inner: --pass-on: only programs load proto/passon/mod/Box/inner today, and a program has nobody to pass a module on to
+
+-- exit 4

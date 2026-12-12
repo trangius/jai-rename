@@ -60,12 +60,12 @@ verify: FAILED: with the changes, 1 build did not compile and 0 names changed me
 +#import "Basic";
 +#import "String";
 +#if OS != .PS5  #import "Sort";
-+#scope_module
-+Kit :: #import "Kit";
-+#scope_export
 +
 +#load "shapes.jai";
 +#load "frame.jai";
++
++#scope_module
++Kit :: #import "Kit";
 --- proto/modules/mod/Kit/draw/shapes.jai
 +++ proto/modules/mod/Kit/draw/shapes.jai
 @@ -19,4 +19,4 @@

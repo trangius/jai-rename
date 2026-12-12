@@ -77,6 +77,28 @@ The form is `--module [NAME=]IMPORT[:FOLDER]`. `NAME` defaults to the last part 
 
 A table can go in the same run: with the row `draw_rect  rect` the uses become `draw.rect(..)`.
 
+### Passing a module on
+
+With `--pass-on NAME` the module that held the folder hands the new module's names on, so code outside
+it does not change:
+
+    jai-rename.py --module core=jaiui/core --pass-on core --build "sample/main.jai -import_dir .." --root .
+
+- jaiui's `module.jai` gets `core :: #import "jaiui/core";  using core;`.
+- jaiui's own files, and its other new modules, write `core.report(..)`.
+- `core/module.jai` ends with one `#scope_module` line and under it the imports it has by name
+  (`layout :: #import "jaiui/layout";`). A `using` would hand those names on too, and jaiui has its own.
+- Every file outside jaiui stays as it is. `jaiui.report(..)` still works, and so does a bare
+  `report(..)` under `#import "jaiui";`. No import is added there, and an app needs no run for it.
+
+Operators, `for_expansion`s, macros, polymorphic procedures and structs come through the `using` as they
+came from jaiui before. Two things do not:
+
+- A name under `#scope_module` in the folder. Today `jaiui.name` reaches it; afterwards it does not. The
+  report lists each one that is used outside jaiui.
+- Two names that are the same in two passed-on modules, or in one and in jaiui, unless both are
+  procedures that take different arguments. Only a table row can make that happen. The report lists it.
+
 ### Apps and other libraries
 
 Everything that uses the module needs a run of its own, with the **same** `--module` list and the **same**
@@ -96,6 +118,7 @@ The tool refuses, and writes nothing, when the new module can't be made:
   the code that uses them, first. A program parameter (`#import "jaiui"()(GPU=.GL)`) stops nothing: the
   whole program has it.
 - The folder is under `--skip`, or outside `--root`, while the module it leaves is not.
+- `--pass-on` names a folder that only programs load: a program has nobody to pass it on to.
 - A `#load` of the folder's file does not stand alone on its line, or is under more than one `#if`.
   One `#if`, on the same line or the line above, moves with it. A load in an `else` branch moves as
   `#if !(..)`.
@@ -104,7 +127,8 @@ The tool refuses, and writes nothing, when the new module can't be made:
 
 - **Names a new module uses from the module it leaves.** The tool writes them as `jaiui.name` and lets
   the new module import jaiui. It compiles, but the two now import each other: move those names, or
-  that code, when you can. A new module that uses another new module is fine and is not listed.
+  that code, when you can. A new module that uses another new module is fine. When two use each
+  other, the report lists the names of the one that uses fewer.
 - **Clashes.** A name means something else where it is written:
   - the module's name is already a local, a parameter, a field or a global there (a field `draw`), or a
     global of a module imported without a name (POSIX declares `clock`);
@@ -121,6 +145,7 @@ The tool refuses, and writes nothing, when the new module can't be made:
 |---|---|
 | `--table` | the file of renames |
 | `--module` | a folder to make a module of its own (see above); give `--table`, `--module` or both |
+| `--pass-on` | the name of a `--module` that the module it leaves hands on with `using` (see above) |
 | `--build` | one compilation (see below); repeat it for each configuration |
 | `--root` | only files under this folder are edited (default: the folder of each main file) |
 | `--decls-in` | declarations under this folder are renamed (default: the roots) |
@@ -133,7 +158,7 @@ The tool refuses, and writes nothing, when the new module can't be made:
 | `--diff` | a file for the diff, instead of printing it |
 | `-j` | builds compiled at once (default: all cores) |
 
-`--root`, `--decls-in`, `--skip`, `--module` and `--build` can be given several times.
+`--root`, `--decls-in`, `--skip`, `--module`, `--pass-on` and `--build` can be given several times.
 
 Exit status: 0 done, 2 a build doesn't compile, 3 `--write` refused because verify failed, 1 `--write`
 refused because of clashes (only when verify didn't run), 4 the run is refused (see "What stops a run"),
@@ -178,6 +203,7 @@ the write.
 | Problems | places that should have been edited and weren't |
 | New modules | each `--module`: its files, how many uses got its name, how many programs import it |
 | Names a new module uses from the module it leaves | see "What needs your eye" |
+| New modules that import each other | the names of the one that uses fewer of the other |
 | Rows that rename nothing | each with the reason: misspelt, outside `--decls-in`, under `--skip`, no declaration of that kind or type, or ambiguous |
 | Rows naming several declarations | overloads or `#if` variants; all of them are renamed |
 | Warnings | for example a `#foreign` procedure, which keeps its C name |
@@ -213,7 +239,12 @@ With `--module`:
   callers: it lists the name as a clash or warns, and verify decides.
 - A file of the folder that no build loads is unknown to the tool. It warns.
 - An import the tool adds to a `module.jai` stands under `#scope_module` only where it must: in a module
-  that something imports without a name, so that the new name is not handed on to it.
+  that something imports without a name or that is passed on, so that the new name is not handed on. In
+  a `module.jai` the tool writes, those imports come last, under the file's one `#scope_module` line.
+- `--pass-on` hands on the new module's own name too (`core`), where jaiui's imports with a name are
+  exported already. A program that imports jaiui without a name and has a global `core` then clashes.
+  The report says so.
+- `--pass-on` does nothing for a program that loads the folder's files itself: it gets the name.
 
 ## Moving an app to a new jaiui
 
@@ -248,6 +279,8 @@ jaiui with nine folders made modules by `--module` (96 builds): 19664 names in 1
 checked, in about 330 s.
 Glint's jaiui with three folders made modules (clay, theme, edit) and a table of 191 rows: 86 builds of the
 library and 19 of the app pass verify, and all 105 programs build afterwards.
+jaiui with `core` and `widgets` made modules that jaiui passes on (113 builds): 1797 names in 88 files of
+jaiui itself, none in the sample, the tests or the benchmarks, 1468728 uses checked, in about 290 s.
 
 ## How it works
 

@@ -28,8 +28,10 @@ KIT = ["--table", "rows.tsv", "--module", "Kit/draw", "--build", "app/*.jai -imp
 LIB = ["--build", MAIN, "--root", "."]
 SIBLING = ["--module", "Kit/theme", "--build", "app/app.jai -import_dir mod", "--root", "."]
 GFX = ["--build", MAIN, "--build", MAIN + " -param Lib/gfx.GPU=.GL", "--root", "."]      # the second build is for OpenGL
+PASSED = ["--module", "core=Kit/core", "--module", "widgets=Kit/widgets", "--pass-on", "core", "--pass-on", "widgets"]
+KIT_APPS = ["--build", "app/app.jai -import_dir mod", "--build", "app/plain.jai -import_dir mod", "--root", "."]
 OWN_FOLDERS = ("locals", "modules", "params", "loads", "shared", "taken", "sibling", "cross", "mains", "branches",
-               "casts", "program")
+               "casts", "program", "passon")
 CASES = {   # name -> the arguments, run inside the copy of proto/
     "main":            ["--table", "t.tsv", "--build", MAIN],
     "clashes":         ["--table", "t2.tsv", "--build", MAIN, "--build", MAIN + " -param Lib.FANCY=true"],
@@ -87,6 +89,22 @@ CASES = {   # name -> the arguments, run inside the copy of proto/
     # -param gives a program parameter, the second list of #module_parameters.
     "program":           ["--table", "rows.tsv"] + GFX,
     "program_module":    ["--module", "Lib/gfx/text"] + GFX + ["--write"],     # not refused: every import has the program's GPU
+    # Kit passes its new modules on with `using`: the programs, one with Kit's name and one without, stay as they are.
+    "passon":            PASSED + KIT_APPS + ["--write"],
+    "passon_one":        PASSED[:-2] + KIT_APPS,                    # widgets is not passed on: the programs get its name
+    # hidden.jai reaches a #scope_module name of core through Kit's name, which a `using` does not pass on.
+    "passon_hidden":     PASSED + ["--build", "app/hidden.jai -import_dir mod"] + KIT_APPS + ["--diff", "rename.diff"],
+    # A row gives a constant of core the name of one of widgets: Kit would have both.
+    "passon_same":       ["--table", "same.tsv"] + PASSED + KIT_APPS + ["--diff", "rename.diff"],
+    # Box is imported without a name: it keeps the new module's name to itself, and its `using` stands for export.
+    "passon_kept":       ["--module", "inner=Box/inner", "--pass-on", "inner", "--build", "app/box.jai -import_dir mod",
+                          "--root", ".", "--write"],
+    # own.jai imports Kit without a name and has a global `widgets`: the new module's name reaches it too.
+    "passon_own":        PASSED + ["--build", "app/own.jai -import_dir mod", "--root", ".", "--diff", "rename.diff"],
+    # A rename through a `using` that is there already, with uses in a literal inside a literal.
+    "passon_done":       ["--table", "done.tsv", "--build", "app/done.jai -import_dir mod", "--root", ".", "--write"],
+    "passon_program":    ["--module", "inner=Box/inner", "--pass-on", "inner", "--build", "app/loads.jai -import_dir mod", "--root", "."],
+    "passon_unknown":    ["--module", "core=Kit/core", "--pass-on", "widgets"] + KIT_APPS,     # no --module of that name
 }
 
 

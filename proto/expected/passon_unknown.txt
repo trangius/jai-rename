@@ -1,0 +1,4 @@
+$ jai-rename.py --module core=Kit/core --pass-on widgets --build app/app.jai -import_dir mod --build app/plain.jai -import_dir mod --root .
+-- stderr
+jai-rename: --pass-on widgets: no --module has that name
+-- exit 64
